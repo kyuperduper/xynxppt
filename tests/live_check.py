@@ -1,8 +1,10 @@
 """Live check against GitHub Pages: boot, PWA, .pptx import, export, PDF — on the deployed site."""
+import base64
 import json
 import os
 import sys
 import urllib.request
+from urllib.parse import urlparse, parse_qs
 
 from playwright.sync_api import sync_playwright
 
@@ -96,7 +98,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(900)
 
     version = page.evaluate("window.FigDeck ? FigDeck.version : null")
-    check("라이브 버전 2.2.0", version == "2.2.0", version)
+    check("라이브 버전 2.3.0", version == "2.3.0", version)
     check("contextmenu.js 로드", page.evaluate("typeof FD.contextMenu === 'object'"))
     check("components/actions 로드", page.evaluate("typeof FD.components === 'object' && typeof FD.actions === 'object'"))
     check("프레임 도구 버튼", page.locator("[data-testid=tool-frame]").count() == 1)
@@ -177,6 +179,96 @@ with sync_playwright() as p:
     page.wait_for_timeout(2500)
     n1 = page.evaluate("FigDeck.getDoc().slides.length")
     check("pptx 병합 Import", n1 > n0, f"{n0} → {n1}")
+
+    # ── 4차: Google Slides 양방향 · PWA file_handlers · 로컬 브리지 안내 ──
+    manifest = page.evaluate("fetch('manifest.webmanifest').then(r => r.json())")
+    fh = (manifest.get("file_handlers") or [{}])[0]
+    check("manifest file_handlers (.pptx/.figdeck.json)",
+          ".pptx" in json.dumps(fh) and "figdeck.json" in json.dumps(fh), str(fh)[:120])
+    check("FigDeck 2.3.0", page.evaluate("FigDeck.version") == "2.3.0", page.evaluate("FigDeck.version"))
+
+    live_pptx = base64.b64decode(page.evaluate("""async () => {
+        const blob = await FigDeck.buildPptxBlob();
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let s = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        return btoa(s);
+    }"""))
+    rows = [{"id": "live1", "name": "라이브 검증", "modifiedTime": "2026-11-30T00:00:00.000Z",
+             "webViewLink": "https://docs.google.com/presentation/d/live1/edit"}]
+    gis = """
+window.google = { accounts: { oauth2: { initTokenClient: function (cfg) {
+  return { requestAccessToken: function () { setTimeout(function () {
+    cfg.callback({ access_token: 'ya29.live', expires_in: 3600, scope: cfg.scope }); }, 5); } };
+} } } };
+"""
+    up = {"meta": {}, "count": 0}
+
+    def groute(route):
+        url = route.request.url
+        method = route.request.method
+        if "accounts.google.com" in url:
+            return route.fulfill(status=200, content_type="application/javascript", body=gis)
+        u = urlparse(url)
+        q = parse_qs(u.query)
+        if u.path == "/drive/v3/files" and method == "GET":
+            if "presentation" in q.get("q", [""])[0]:
+                return route.fulfill(status=200, content_type="application/json",
+                                     body=json.dumps({"files": rows}))
+            return route.fulfill(status=200, content_type="application/json", body='{"files": []}')
+        if u.path == "/drive/v3/files" and method == "POST":
+            return route.fulfill(status=200, content_type="application/json", body='{"id": "lfolder"}')
+        if u.path.startswith("/upload/drive/v3/files"):
+            post = (route.request.post_data_buffer or b"").decode("utf-8", "replace")
+            up["count"] += 1
+            marker = "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+            if marker in post:
+                try:
+                    up["meta"] = json.loads(post.split(marker, 1)[1].split("\r\n--", 1)[0])
+                except Exception:
+                    up["meta"] = {}
+            return route.fulfill(status=200, content_type="application/json",
+                                body=json.dumps({"id": "live1", "name": "라이브 검증",
+                                                 "webViewLink": rows[0]["webViewLink"]}))
+        if u.path.startswith("/drive/v3/files/") and u.path.endswith("/export"):
+            return route.fulfill(status=200,
+                                content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                body=live_pptx)
+        return route.fulfill(status=404, body="{}")
+
+    page.route("https://accounts.google.com/**", groute)
+    page.route("https://www.googleapis.com/**", groute)
+    page.click("[data-testid=btn-drive]")
+    page.wait_for_timeout(300)
+    page.fill("#drive-client-id", "1234-live.apps.googleusercontent.com")
+    page.click("[data-testid=drive-save-client]")
+    page.wait_for_timeout(300)
+    page.click("[data-testid=drive-connect]")
+    page.wait_for_function("() => FigDeck.gdrive.status().connected", timeout=20000)
+    page.click("[data-testid=drive-slides-export]")
+    page.wait_for_function("() => FigDeck.gdrive.lastExport() !== null", timeout=60000)
+    exp = page.evaluate("FigDeck.gdrive.lastExport()")
+    check("Google Slides 변환 업로드 mimeType",
+          up["meta"].get("mimeType") == "application/vnd.google-apps.presentation", str(up["meta"])[:120])
+    check("Google Slides 열기 링크", exp.get("webViewLink") == rows[0]["webViewLink"], exp)
+    page.wait_for_function("() => document.querySelectorAll('#drive-slides-list .drive-row').length > 0", timeout=20000)
+    n_slides = page.evaluate("FigDeck.getDoc().slides.length")
+    page.click("[data-testid=drive-slide-merge]")
+    page.wait_for_function(f"() => FigDeck.getDoc().slides.length > {n_slides}", timeout=60000)
+    check("Google Slides 병합", page.evaluate("FigDeck.getDoc().slides.length") > n_slides,
+          f"{n_slides} → {page.evaluate('FigDeck.getDoc().slides.length')}")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
+
+    # 로컬 브리지: 기본 포트에 서버가 없으면 실행 명령 안내 모달
+    page.click("[data-testid=btn-export-menu]")
+    page.wait_for_timeout(250)
+    page.click("[data-testid=btn-export-open-local]")
+    page.wait_for_timeout(2500)
+    help_open = page.evaluate("!document.getElementById('local-modal').hidden")
+    cmd = page.locator("[data-testid=local-modal] #local-cmd").inner_text()
+    check("로컬 브리지 미연결 안내", help_open and "python3 local/server.py" in cmd, cmd)
+    page.click("#local-close")
 
     print("live console errors:", errs[-3:] if errs else [])
     print("\n라이브 3차 검증:", "모두 통과" if not fails else f"{len(fails)}개 실패 → {fails}")
