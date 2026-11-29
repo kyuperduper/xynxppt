@@ -503,50 +503,10 @@
     }
   };
 
-  /* ── alignment ── */
+  /* ── alignment (shared with the right-click menu) ── */
   function align(kind) {
-    var list = selected();
-    if (!list.length) return;
-    var W = FD.model.doc.slideW, H = FD.model.doc.slideH;
-    var box;
-    if (list.length === 1) {
-      box = { x: 0, y: 0, w: W, h: H };
-    } else {
-      var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      list.forEach(function (e) {
-        minX = Math.min(minX, e.x); minY = Math.min(minY, e.y);
-        maxX = Math.max(maxX, e.x + e.w); maxY = Math.max(maxY, e.y + e.h);
-      });
-      box = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
-    }
-    FD.model.tx(function () {
-      list.forEach(function (e) {
-        if (kind === 'left') e.x = FD.round(box.x, 1);
-        if (kind === 'right') e.x = FD.round(box.x + box.w - e.w, 1);
-        if (kind === 'hcenter') e.x = FD.round(box.x + (box.w - e.w) / 2, 1);
-        if (kind === 'top') e.y = FD.round(box.y, 1);
-        if (kind === 'bottom') e.y = FD.round(box.y + box.h - e.h, 1);
-        if (kind === 'vcenter') e.y = FD.round(box.y + (box.h - e.h) / 2, 1);
-        if (kind === 'distribute-h' || kind === 'distribute-v') { /* handled below */ }
-      });
-      if (kind === 'distribute-h' && list.length > 2) {
-        var sorted = list.slice().sort(function (a, b) { return a.x - b.x; });
-        var total = box.w, sum = 0;
-        sorted.forEach(function (e) { sum += e.w; });
-        var gap = (total - sum) / (sorted.length - 1);
-        var cx = box.x;
-        sorted.forEach(function (e) { e.x = FD.round(cx, 1); cx += e.w + gap; });
-      }
-      if (kind === 'distribute-v' && list.length > 2) {
-        var sv = list.slice().sort(function (a, b) { return a.y - b.y; });
-        var sumH = 0;
-        sv.forEach(function (e) { sumH += e.h; });
-        var gapV = (box.h - sumH) / (sv.length - 1);
-        var cy = box.y;
-        sv.forEach(function (e) { e.y = FD.round(cy, 1); cy += e.h + gapV; });
-      }
-    });
-    FD.view.render();
+    if (FD.actions) { FD.actions.align(kind); return; }
+    FD.model.tx(function () {});
   }
 
   FD.inspector = inspector;

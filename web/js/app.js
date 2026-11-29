@@ -3,7 +3,6 @@
   'use strict';
 
   var present = { open: false, index: 0, showNotes: false };
-  var clipboard = null;
 
   function isTyping(e) {
     var t = e.target;
@@ -197,8 +196,8 @@
   }
 
   /* ───────────── .pptx / .json open (toolbar + drag & drop) ───────────── */
-  function importFile(file) {
-    return FD.importer.openFile(file).then(function (res) {
+  function importFile(file, mode) {
+    return FD.importer.openFile(file, { mode: mode || 'replace' }).then(function (res) {
       FD.view.render();
       FD.view.fit();
       return res;
@@ -207,6 +206,36 @@
       FD.toast((err && err.message) || '불러오기 실패', true);
       return null;
     });
+  }
+
+  function bindOpenMenu() {
+    var btn = document.getElementById('btn-open-menu');
+    var menu = document.getElementById('open-menu');
+    if (btn && menu) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        menu.hidden = !menu.hidden;
+      });
+      document.addEventListener('click', function (e) {
+        if (!menu.hidden && !e.target.closest('#open-menu') && !e.target.closest('#btn-open-menu')) menu.hidden = true;
+      });
+      menu.querySelectorAll('[data-open-mode]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          menu.hidden = true;
+          var mode = b.dataset.openMode;
+          document.getElementById(mode === 'merge' ? 'file-merge-pptx' : 'file-open-pptx').click();
+        });
+      });
+    }
+    var mergeInput = document.getElementById('file-merge-pptx');
+    if (mergeInput) {
+      mergeInput.addEventListener('change', function (e) {
+        var f = e.target.files && e.target.files[0];
+        if (!f) return;
+        importFile(f, 'merge');
+        e.target.value = '';
+      });
+    }
   }
 
   function bindDrop() {
@@ -359,31 +388,9 @@
     });
   }
 
-  /* ───────────── clipboard ───────────── */
-  function copySelection() {
-    var els = FD.model.selectedEls();
-    if (!els.length) return;
-    clipboard = FD.clone(els);
-    FD.toast(els.length + '개 요소 복사');
-  }
-
-  function pasteClipboard() {
-    if (!clipboard || !clipboard.length) return false;
-    var slide = FD.model.current();
-    if (!slide) return false;
-    var made = [];
-    FD.model.tx(function () {
-      clipboard.forEach(function (src) {
-        var c = FD.reid(FD.clone(src));
-        c.x = FD.round(c.x + 24, 1);
-        c.y = FD.round(c.y + 24, 1);
-        slide.elements.push(c);
-        made.push(c);
-      });
-    });
-    FD.model.select(made.map(function (e) { return e.id; }));
-    FD.view.render();
-    return true;
+  /* ───────────── clipboard (elements · slides — see js/actions.js) ───────────── */
+  function pasteFromClipboard(at) {
+    return FD.actions.paste(at);
   }
 
   /* image / svg pasted from the OS clipboard */
@@ -427,6 +434,7 @@
   /* ───────────── keyboard ───────────── */
   function onKeyDown(e) {
     if (e.key === 'Escape') {
+      if (FD.contextMenu && FD.contextMenu.isOpen()) { FD.contextMenu.close(); return; }
       if (present.open) { closePresent(); return; }
       var dm = document.getElementById('drive-modal');
       if (dm && !dm.hidden) { FD.gdrive.close(); return; }
@@ -449,60 +457,89 @@
 
     var meta = e.ctrlKey || e.metaKey;
     var key = e.key;
+    var lower = key.toLowerCase();
 
-    if (meta && (key === 'g' || key === 'G')) {
+    /* Ctrl/Cmd + Alt — style copy/paste, frame, component */
+    if (meta && e.altKey) {
+      if (lower === 'c') { e.preventDefault(); FD.actions.styleCopy(); return; }
+      if (lower === 'v') { e.preventDefault(); FD.actions.stylePaste(); return; }
+      if (lower === 'g') { e.preventDefault(); FD.actions.frame(); return; }
+      if (lower === 'k') { e.preventDefault(); FD.actions.component(); return; }
+    }
+
+    /* Ctrl/Cmd + Shift — lock, hide, slide-image copy */
+    if (meta && e.shiftKey) {
+      if (lower === 'l') { e.preventDefault(); FD.actions.toggleLock(); return; }
+      if (lower === 'h') { e.preventDefault(); FD.actions.toggleHidden(); return; }
+      if (lower === 'c') { e.preventDefault(); FD.actions.copySlideImage(); return; }
+    }
+
+    if (meta && (lower === 'g')) {
       e.preventDefault();
       if (e.shiftKey) FD.model.ungroupSelection();
       else FD.model.groupSelection();
       FD.view.render();
       return;
     }
-    if (meta && (key === 'z' || key === 'Z')) {
+    if (meta && (lower === 'z')) {
       e.preventDefault();
       if (e.shiftKey) FD.model.redo(); else FD.model.undo();
       FD.view.render();
       return;
     }
-    if (meta && (key === 'y' || key === 'Y')) {
+    if (meta && (lower === 'y')) {
       e.preventDefault(); FD.model.redo(); FD.view.render(); return;
     }
-    if (meta && (key === 'd' || key === 'D')) {
+    if (meta && (lower === 'd')) {
       e.preventDefault();
-      var ids = FD.model.selectedEls().map(function (el) { return el.id; });
-      if (ids.length) FD.model.duplicateElements(ids);
-      else FD.model.duplicateSlide(FD.state.currentSlideId);
-      FD.view.render();
+      FD.actions.duplicate();
       return;
     }
-    if (meta && (key === 'c' || key === 'C')) { e.preventDefault(); copySelection(); return; }
-    if (meta && (key === 'v' || key === 'V')) {
-      if (clipboard && clipboard.length) {
-        e.preventDefault();
-        pasteClipboard();
+    if (meta && (lower === 'x')) {
+      e.preventDefault();
+      if (!FD.actions.cut() && FD.model.selectedSlideIds().length) FD.actions.copySlides();
+      return;
+    }
+    if (meta && (lower === 'c')) { e.preventDefault(); FD.actions.copy(); return; }
+    if (meta && (lower === 'v')) {
+      e.preventDefault();
+      if (FD.actions.hasElementClipboard() || FD.actions.lastCopyKind() === 'slides') {
+        pasteFromClipboard();
+        return;
       }
-      /* otherwise let the native paste event deliver an image from the OS clipboard */
+      if (FD.actions.bufferFresh()) { FD.actions.pasteSlides(); return; }
+      /* nothing ours in memory — let a native image paste through and check the OS clipboard for slide JSON */
+      FD.actions.readText().then(function (txt) {
+        var payload = FD.actions.parseSlidePayload(txt);
+        if (payload) FD.actions.pasteSlides(payload);
+      });
       return;
     }
-    if (meta && (key === 's' || key === 'S')) {
+    if (meta && (lower === 's')) {
       e.preventDefault();
       FD.model.saveNow();
       FD.view.flashSaved();
       FD.toast('저장했어요 (IndexedDB)');
       return;
     }
-    if (meta && (key === 'a' || key === 'A')) {
+    if (meta && (lower === 'a')) {
       e.preventDefault();
-      var s = FD.model.current();
-      if (s) FD.model.select(s.elements.filter(function (el) { return el.visible !== false; }).map(function (el) { return el.id; }));
+      FD.actions.selectAll();
       return;
     }
     if (meta && (key === '=' || key === '+')) { e.preventDefault(); FD.view.zoomBy(1.2); return; }
     if (meta && key === '-') { e.preventDefault(); FD.view.zoomBy(1 / 1.2); return; }
     if (meta && key === '0') { e.preventDefault(); FD.view.fit(); return; }
+    if (meta && key === ']') { e.preventDefault(); FD.actions.arrange('forward'); return; }
+    if (meta && key === '[') { e.preventDefault(); FD.actions.arrange('backward'); return; }
+
+    if (!meta && key === ']') { e.preventDefault(); FD.actions.arrange('front'); return; }
+    if (!meta && key === '[') { e.preventDefault(); FD.actions.arrange('back'); return; }
 
     if (key === 'Delete' || key === 'Backspace') {
       var sel = FD.model.selectedEls().map(function (el) { return el.id; });
       if (sel.length) { e.preventDefault(); FD.model.removeElements(sel); FD.view.render(); }
+      else if (FD.model.selectedSlideIds().length > 1) { e.preventDefault(); FD.actions.deleteSlides(); }
       return;
     }
     if (key.indexOf('Arrow') === 0) {
@@ -523,12 +560,13 @@
       return;
     }
 
-    var k = key.toLowerCase();
+    var k = lower;
     if (k === 'v') FD.interact.setTool('select');
     else if (k === 'r') FD.interact.setTool('rect');
     else if (k === 'o') FD.interact.setTool('ellipse');
     else if (k === 'l') FD.interact.setTool('line');
     else if (k === 't') FD.interact.setTool('text');
+    else if (k === 'f') FD.interact.setTool('frame');
     else if (k === 'b') FD.interact.setTool('table');
     else if (k === 'c') FD.interact.setTool('chart');
     else if (k === 'n') FD.view.toggleNotes();
@@ -551,9 +589,11 @@
       FD.inspector.init();
       FD.interact.init();
       FD.gdrive.init();
+      FD.components.init();
       bindLeftPanel();
       bindLayoutMenu();
       bindTopBar();
+      bindOpenMenu();
       bindZoom();
       bindPresent();
       bindPaste();
@@ -581,12 +621,13 @@
 
       /* expose a small API for automation / tests */
       window.FigDeck = {
-        version: '2.1.0',
+        version: '2.2.0',
         getDoc: function () { return FD.clone(FD.model.doc); },
         getState: function () {
           return {
             mode: FD.state.mode, currentSlideId: FD.state.currentSlideId,
-            selection: FD.state.selection.slice(), tool: FD.state.tool, zoom: FD.view.zoom,
+            selection: FD.state.selection.slice(), slideSelection: (FD.state.slideSelection || []).slice(),
+            tool: FD.state.tool, zoom: FD.view.zoom,
             cellSel: FD.state.cellSel ? { r: FD.state.cellSel.r, c: FD.state.cellSel.c } : null
           };
         },
@@ -631,6 +672,65 @@
         },
         group: function () { var g = FD.model.groupSelection(); return g ? g.id : null; },
         ungroup: function () { return FD.model.ungroupSelection().map(function (k) { return k.id; }); },
+        frame: function (ids) { var f = FD.actions.frame(ids); return f ? f.id : null; },
+        components: {
+          list: function () { return FD.components.list().map(function (c) { return Object.assign({}, c, { instances: FD.components.instancesOf(c.id).length }); }); },
+          create: function (ids) { var c = FD.components.create(ids); return c ? c.id : null; },
+          addInstance: function (compId) { var i = FD.components.addInstance(compId); return i ? i.id : null; },
+          detach: function () { var m = FD.actions.detach(); return m ? m.id : null; },
+          goToMaster: function (compId) { var m = FD.components.goToMaster(compId); return m ? m.id : null; },
+          remove: function (compId) { return FD.components.remove(compId); }
+        },
+        slides: {
+          selected: function () { return (FD.state.slideSelection || []).slice(); },
+          select: function (ids, primary) { return FD.model.setSlideSelection(ids, primary); },
+          copy: function (ids) { return FD.actions.copySlides(ids); },
+          paste: function (payload) { return FD.actions.pasteSlides(payload); },
+          duplicate: function (ids) { return FD.actions.duplicateSlides(ids); },
+          remove: function (ids) { return FD.actions.deleteSlides(ids); },
+          move: function (ids, dir) { return FD.actions.moveSlides(ids, dir); },
+          snapshot: function (ids) { return FD.model.snapshotSlides(ids); }
+        },
+        styles: {
+          copy: function () { return FD.actions.styleCopy(); },
+          paste: function () { return FD.actions.stylePaste(); }
+        },
+        copySlideImage: function (id) { return FD.actions.copySlideImage(id); },
+        lastSlideImage: function () { return FD.actions.lastSlideImage; },
+        pasteSlides: function (payload) { return FD.actions.pasteSlides(payload); },
+        copySlides: function (ids) { return FD.actions.copySlides(ids); },
+        clipboard: function () {
+          return {
+            elements: FD.actions.hasElementClipboard(), kind: FD.actions.lastCopyKind(),
+            buffer: !!FD.actions.parseSlidePayload(FD.actions.readSlideBuffer())
+          };
+        },
+        contextMenu: {
+          isOpen: function () { return FD.contextMenu.isOpen(); },
+          labels: function () { return FD.contextMenu.labels(); },
+          box: function () { var b = FD.contextMenu.box(); return b ? { x: b.left, y: b.top, w: b.width, h: b.height } : null; },
+          close: function () { FD.contextMenu.close(); },
+          click: function (id) {
+            var el = document.querySelector('#context-menu [data-testid="ctx-' + id + '"]');
+            if (!el) return false;
+            el.click();
+            return true;
+          },
+          openSub: function (id) {
+            var el = document.querySelector('#context-menu [data-testid="ctx-' + id + '"]');
+            if (!el) return false;
+            el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+            return true;
+          }
+        },
+        importPptxBase64Merge: function (b64, name) {
+          return FD.importer.importBase64(b64, name).then(function (res) {
+            var applied = FD.importer.applyDoc(res.doc, 'merge');
+            FD.view.render();
+            FD.view.fit();
+            return { added: applied.added, slides: FD.model.doc.slides.length };
+          });
+        },
         toggleNotes: function (v) { FD.view.toggleNotes(v); },
         setTransition: function (kind) { FD.model.setTransition(FD.state.currentSlideId, kind); },
         insertImage: insertImage,

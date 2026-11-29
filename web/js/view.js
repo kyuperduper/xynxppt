@@ -152,9 +152,25 @@
 
       grid.innerHTML = '';
       var self = this;
+      if (!this._gridBound) {
+        this._gridBound = true;
+        /* delegated: the grid is rebuilt on every render, the container is not */
+        grid.addEventListener('click', function (e) {
+          var cell = e.target.closest ? e.target.closest('.slide-cell') : null;
+          if (!cell || (e.target.closest && e.target.closest('.el'))) return;
+          if (e.shiftKey || e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            self.selectSlideFromList(cell.dataset.slide, e);
+            return;
+          }
+          FD.model.setSlideSelection([cell.dataset.slide], cell.dataset.slide);
+        });
+      }
       doc.slides.forEach(function (slide, i) {
         var cell = document.createElement('div');
-        cell.className = 'slide-cell' + (slide.id === FD.state.currentSlideId ? ' current' : '');
+        var slideSel = FD.state.slideSelection || [];
+        cell.className = 'slide-cell' + (slide.id === FD.state.currentSlideId ? ' current' : '') +
+          (slideSel.indexOf(slide.id) >= 0 ? ' selected' : '');
         cell.dataset.slide = slide.id;
 
         var frame = document.createElement('div');
@@ -177,9 +193,10 @@
         cell.appendChild(frame);
         cell.appendChild(label);
         cell.addEventListener('pointerdown', function (e) {
-          if (e.target === cell || e.target === frame) {
-            FD.model.setCurrentSlide(slide.id);
-            FD.model.clearSelection();
+          if (e.target.closest && e.target.closest('.el')) return;
+          if (e.shiftKey || e.ctrlKey || e.metaKey) return;   /* multi-select goes through the delegated click handler */
+          if ((e.target.closest && e.target.closest('.slide-cell') === cell)) {
+            FD.model.setSlideSelection([slide.id], slide.id);
           }
         });
         grid.appendChild(cell);
@@ -265,13 +282,49 @@
       var face = document.createElement('div');
       face.className = 'el-face';
 
-      if (el.type === 'group') {
-        d.classList.add('el-group');
+      if (FD.isContainer(el)) {
+        var isFrame = el.type === 'frame';
+        var isInst = el.type === 'instance';
+        d.classList.add(isFrame ? 'el-frame' : (isInst ? 'el-instance' : 'el-group'));
+        if (isInst) {
+          d.classList.add('el-instance');
+          if (el.componentId) d.dataset.component = el.componentId;
+        }
+        var visual = isInst ? el.self : el;
+        if (visual && (visual.fill || visual.fillType === 'gradient' || (visual.stroke && visual.strokeWidth > 0))) {
+          this.paintFace(face, visual);
+          d.appendChild(face);
+        } else if (isFrame && !isThumb) {
+          face.style.background = '#FFFFFF';
+          d.appendChild(face);
+        }
+
+        var clip = document.createElement('div');
+        clip.className = 'frame-clip';
+        var clipOn = isFrame ? el.clipContent !== false : (isInst ? !!(el.self && el.self.clipContent) : false);
+        if (clipOn) clip.classList.add('clip');
+        var rad = isInst ? (el.self && el.self.radius) : el.radius;
+        if (rad) clip.style.borderRadius = rad + 'px';
         (el.children || []).forEach(function (child) {
           if (child.visible === false) return;
-          d.appendChild(self.buildElement(child, isThumb, theme, true));
+          clip.appendChild(self.buildElement(child, isThumb, theme, true));
         });
-        if (!isThumb && !decor) this.addHandles(d, el);
+        d.appendChild(clip);
+        if (!isThumb && !decor) {
+          this.addHandles(d, el);
+          if (isFrame && !isThumb && FD.state.mode === 'focus') {
+            var lab = document.createElement('div');
+            lab.className = 'frame-label';
+            lab.textContent = el.name || '프레임';
+            d.appendChild(lab);
+          }
+          if (isInst) {
+            var tag = document.createElement('div');
+            tag.className = 'instance-tag';
+            tag.textContent = '인스턴스';
+            d.appendChild(tag);
+          }
+        }
         return d;
       }
 
@@ -447,6 +500,29 @@
       d.appendChild(wrap);
     },
 
+    /* click handling shared by the slide list and the grid view (Shift = range, Ctrl/Cmd = toggle) */
+    selectSlideFromList: function (slideId, e) {
+      var shift = !!(e && e.shiftKey);
+      var toggle = !!(e && (e.ctrlKey || e.metaKey));
+      var current = (FD.state.slideSelection || []).slice();
+      if (shift) {
+        var anchor = FD.state.slideAnchor && FD.model.slide(FD.state.slideAnchor)
+          ? FD.state.slideAnchor : FD.state.currentSlideId;
+        FD.model.setSlideSelection(FD.model.slideRange(anchor, slideId), slideId, true);
+        return;
+      }
+      if (toggle) {
+        var at = current.indexOf(slideId);
+        if (at >= 0) current.splice(at, 1); else current.push(slideId);
+        if (!current.length) current = [slideId];
+        FD.model.setSlideSelection(current, slideId);
+        FD.model.clearSelection();
+        return;
+      }
+      FD.model.setSlideSelection([slideId], slideId);
+      FD.model.clearSelection();
+    },
+
     /* ───────────── thumbnails ───────────── */
     renderThumbs: function () {
       var list = document.getElementById('slide-list');
@@ -458,7 +534,10 @@
       list.innerHTML = '';
       doc.slides.forEach(function (slide, i) {
         var item = document.createElement('div');
-        item.className = 'slide-item' + (slide.id === FD.state.currentSlideId ? ' active' : '');
+        var slideSel = FD.state.slideSelection || [];
+        item.className = 'slide-item' +
+          (slide.id === FD.state.currentSlideId ? ' active' : '') +
+          (slideSel.indexOf(slide.id) >= 0 ? ' selected' : '');
         item.dataset.slide = slide.id;
         item.dataset.testid = 'slide-item-' + (i + 1);
 
@@ -481,10 +560,10 @@
           dot.title = '발표자 노트 있음';
           item.appendChild(dot);
         }
-        item.title = slide.name || ('슬라이드 ' + (i + 1));
-        item.addEventListener('click', function () {
-          FD.model.setCurrentSlide(slide.id);
-          FD.model.clearSelection();
+        item.title = (slide.name || ('슬라이드 ' + (i + 1))) +
+          (slideSel.length > 1 ? ' · Shift+클릭 범위, Ctrl+클릭 개별 선택' : '');
+        item.addEventListener('click', function (e) {
+          self.selectSlideFromList(slide.id, e);
         });
         list.appendChild(item);
       });
@@ -510,7 +589,7 @@
         r.dataset.testid = 'layer-' + el.id;
         if (parentId) r.dataset.parent = parentId;
 
-        if (el.type === 'group') {
+        if (FD.isContainer(el) && el.type !== 'instance') {
           var caret = document.createElement('button');
           caret.className = 'l-btn caret-btn' + (FD.state.openGroups[el.id] ? ' on' : '');
           caret.innerHTML = FD.icon.caret;
@@ -531,8 +610,18 @@
         var name = document.createElement('span');
         name.className = 'l-name';
         name.textContent = el.name || FD.defaultName(el);
-        if (el.type === 'group') name.textContent += ' (' + (el.children || []).length + ')';
+        if (FD.isContainer(el) && el.type !== 'instance') name.textContent += ' (' + (el.children || []).length + ')';
 
+        if (el.isMaster) {
+          var tagC = document.createElement('span');
+          tagC.className = 'l-tag comp';
+          tagC.textContent = '컴포넌트';
+          tagC.title = '마스터 컴포넌트 — 고치면 인스턴스가 함께 바뀝니다';
+        } else if (el.type === 'instance') {
+          var tagI = document.createElement('span');
+          tagI.className = 'l-tag inst';
+          tagI.textContent = '인스턴스';
+        }
         var eye = document.createElement('button');
         eye.className = 'l-btn' + (el.visible === false ? ' on' : '');
         eye.innerHTML = el.visible === false ? FD.icon.eyeOff : FD.icon.eye;
@@ -555,14 +644,17 @@
           self.render();
         });
 
-        r.appendChild(ico); r.appendChild(name); r.appendChild(eye); r.appendChild(lock);
+        r.appendChild(ico); r.appendChild(name);
+        if (typeof tagC !== 'undefined' && tagC) { r.appendChild(tagC); tagC = null; }
+        if (typeof tagI !== 'undefined' && tagI) { r.appendChild(tagI); tagI = null; }
+        r.appendChild(eye); r.appendChild(lock);
         r.addEventListener('pointerdown', function (e) {
           if (e.target.closest('.l-btn')) return;
           FD.model.select([parentId || el.id]);
         });
         list.appendChild(r);
 
-        if (el.type === 'group' && FD.state.openGroups[el.id]) {
+        if (FD.isContainer(el) && el.type !== 'instance' && FD.state.openGroups[el.id]) {
           (el.children || []).slice().reverse().forEach(function (c) { row(c, depth + 1, el.id); });
         }
       }

@@ -93,6 +93,19 @@ window.FD = window.FD || {};
     if (!el) return false;
     return el.type === 'text' || el.type === 'rect' || el.type === 'ellipse' || el.type === 'group';
   };
+  /* containers hold children in local coordinates and move/resize as one */
+  FD.isContainer = function (el) {
+    if (!el) return false;
+    return el.type === 'group' || el.type === 'frame' || el.type === 'instance';
+  };
+  FD.walk = function (el, fn, parent) {
+    if (!el) return;
+    fn(el, parent || null);
+    (el.children || []).forEach(function (c) { FD.walk(c, fn, el); });
+  };
+  FD.walkSlide = function (slide, fn) {
+    (slide.elements || []).forEach(function (e) { FD.walk(e, fn, null); });
+  };
 
   /* ---------- files ---------- */
   FD.downloadBlob = function (blob, filename) {
@@ -150,6 +163,8 @@ window.FD = window.FD || {};
     ungroup: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2.5" y="3.5" width="8" height="6.5" rx="1.2"/><rect x="12.5" y="13.5" width="9" height="7" rx="1.2"/><path d="M15 7.5h4v4M9 16.5H5v-4"/></svg>',
     png: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="12" rx="2"/><circle cx="8.5" cy="8.5" r="1.3"/><path d="M4 13.5l4.6-3.8 3.4 2.7 2.4-2L20 13"/><path d="M12 17v4M9.6 19.4 12 21.8l2.4-2.4"/></svg>',
     pdf: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M6 3.5h7.5L18 8v12.5H6z"/><path d="M13.5 3.5V8H18"/><path d="M8.8 12h6.4M8.8 15h6.4M8.8 18h4"/></svg>',
+    frame: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M7 3v18M17 3v18M3 7h18M3 17h18" stroke-dasharray="2.4 2.2"/></svg>',
+    instance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3.4 20.6 12 12 20.6 3.4 12z"/><path d="M12 7.6 16.4 12 12 16.4 7.6 12z" opacity=".55"/></svg>',
     notes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7 9h6M7 12.5h10M7 16h7"/></svg>',
     layout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="4.5" width="17" height="15" rx="1.8"/><path d="M3.5 9h17M11 9v10.5"/></svg>',
     bullet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 7h11M9 12h11M9 17h11"/><circle cx="4.8" cy="7" r="1.1" fill="currentColor" stroke="none"/><circle cx="4.8" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="4.8" cy="17" r="1.1" fill="currentColor" stroke="none"/></svg>',
@@ -171,6 +186,8 @@ window.FD = window.FD || {};
   FD.iconFor = function (el) {
     if (!el) return '';
     if (el.type === 'group') return I.group;
+    if (el.type === 'frame') return I.frame;
+    if (el.type === 'instance') return I.instance;
     if (el.type === 'table') return I.table;
     if (el.type === 'chart') return I.chart;
     if (el.type === 'text') return I.text;

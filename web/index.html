@@ -56,6 +56,9 @@
       <button class="tool" data-tool="text" data-testid="tool-text" title="텍스트 (T)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 5.5h14M12 5.5V19M9 19h6"/></svg>
       </button>
+      <button class="tool" data-tool="frame" data-testid="tool-frame" title="프레임 (F) — 내용을 감싸는 컨테이너">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M7 3v18M17 3v18M3 7h18M3 17h18"/><circle cx="7" cy="7" r="1.6" fill="currentColor" stroke="none"/><circle cx="17" cy="17" r="1.6" fill="currentColor" stroke="none"/></svg>
+      </button>
       <button class="tool" data-tool="image" data-testid="tool-image" title="이미지 추가">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.4 4 3.2 2.6-2.1L20 17"/></svg>
       </button>
@@ -96,6 +99,23 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M6 3.5h7l4.5 4.5v6"/><path d="M13 3.5V8h4.5"/><path d="M6 3.5v17h5"/><path d="M15.5 13.5v7M12.8 17.8 15.5 20.5l2.7-2.7"/></svg>
       </label>
       <input id="file-open-pptx" data-testid="file-open-pptx" type="file"
+        accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/octet-stream" hidden>
+      <div class="open-group">
+        <button class="icon-btn open-caret" id="btn-open-menu" data-testid="btn-open-menu" title="열기 옵션 — 새로 열기 / 현재 덱에 병합">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10l5 5 5-5"/></svg>
+        </button>
+        <div id="open-menu" class="popover open-menu" hidden>
+          <button data-open-mode="replace" data-testid="open-replace">
+            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M6 3.5h7l4.5 4.5v6"/><path d="M13 3.5V8h4.5"/><path d="M6 3.5v17h5"/></svg></span>
+            <span><b>새로 열기</b><i>지금 덱을 이 파일로 교체</i></span>
+          </button>
+          <button data-open-mode="merge" data-testid="open-merge">
+            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4.5" width="10" height="8" rx="1.4"/><rect x="11" y="10.5" width="10" height="9" rx="1.4"/><path d="M8 15.5v5M5.5 18h5" stroke-linecap="round"/></svg></span>
+            <span><b>현재 덱에 슬라이드 추가</b><i>다른 .pptx의 장을 이 덱에 병합</i></span>
+          </button>
+        </div>
+      </div>
+      <input id="file-merge-pptx" data-testid="file-merge-pptx" type="file"
         accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/octet-stream" hidden>
 
       <button class="icon-btn" id="btn-save-json" data-testid="btn-save-json" title="JSON으로 저장">
@@ -181,6 +201,15 @@
           <button class="pop-x" id="layout-close" title="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
         </div>
       </div>
+
+      <div class="side-head side-head-comp">
+        <span>컴포넌트</span>
+        <span class="pill" id="component-count">0</span>
+        <button class="mini-btn comp-add" id="btn-add-component" data-testid="btn-add-component" title="선택 요소를 컴포넌트로 등록 (Ctrl+Alt+K)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+      <div id="component-list" class="component-list" data-testid="component-list"></div>
 
       <div class="side-head side-head-layers">
         <span>레이어</span>
@@ -595,6 +624,9 @@
 <script src="js/exporter.js"></script>
 <script src="js/importer.js"></script>
 <script src="js/gdrive.js"></script>
+<script src="js/actions.js"></script>
+<script src="js/components.js"></script>
+<script src="js/contextmenu.js"></script>
 <script src="js/app.js"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {

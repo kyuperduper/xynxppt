@@ -113,22 +113,49 @@
 
     function paint(s, el, post, ctx) {
       if (el.visible === false) return [];
+      var ox = (ctx && ctx.offsetX) || 0;
+      var oy = (ctx && ctx.offsetY) || 0;
       var added = [];
-      if (el.type === 'group') {
+      if (el.type === 'group' || el.type === 'frame' || el.type === 'instance') {
         var childNames = [];
+        var self = el.type === 'instance' ? el.self : (el.type === 'frame' ? el : null);
+        if (self) {
+          var bgName = nameFor(el) + (el.type === 'frame' ? '-frame' : '-self');
+          var bgOpts = {
+            x: inch(ox + el.x), y: inch(oy + el.y),
+            w: inch(Math.max(1, el.w)), h: inch(Math.max(1, el.h)),
+            fill: fillOf(self), line: lineOf(self), objectName: bgName
+          };
+          if (self.radius > 0) bgOpts.rectRadius = inch(Math.min(self.radius, Math.min(el.w, el.h) / 2));
+          var bgShadow = shadowOf(self);
+          if (bgShadow) bgOpts.shadow = bgShadow;
+          s.addShape(self.radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, bgOpts);
+          if (self.fillType === 'gradient') {
+            var sg = self.gradient || {};
+            post.gradients.push({
+              name: bgName, from: hex6(sg.from || '#6E5BFF'),
+              to: hex6(sg.to || '#2FBF8F'), angle: sg.angle == null ? 90 : sg.angle
+            });
+          }
+          added.push(bgName);
+        }
+        var inner = { offsetX: ox + el.x, offsetY: oy + el.y, local: true };
         (el.children || []).forEach(function (child) {
-          childNames = childNames.concat(paint(s, child, post, { offsetX: el.x, offsetY: el.y, local: true }));
+          childNames = childNames.concat(paint(s, child, post, inner));
         });
-        post.groups.push({
-          name: nameFor(el) + '-group',
-          x: emu(el.x), y: emu(el.y), w: emu(Math.max(1, el.w)), h: emu(Math.max(1, el.h)),
-          rotation: el.rotation || 0,
-          children: childNames
-        });
-        return childNames;
+        if (el.type === 'group') {
+          post.groups.push({
+            name: nameFor(el) + '-group',
+            x: emu(ox + el.x), y: emu(oy + el.y),
+            w: emu(Math.max(1, el.w)), h: emu(Math.max(1, el.h)),
+            rotation: el.rotation || 0,
+            children: childNames
+          });
+        }
+        return added.concat(childNames);
       }
 
-      var abs = { x: el.x, y: el.y };
+      var abs = { x: el.x + ox, y: el.y + oy };
       var common = {
         x: inch(abs.x), y: inch(abs.y),
         w: inch(Math.max(1, el.w)), h: inch(Math.max(1, el.h)),
@@ -157,7 +184,7 @@
 
       if (el.type === 'line') {
         var lp = linePoints(el);
-        var x = Math.min(lp.p1.x, lp.p2.x), y = Math.min(lp.p1.y, lp.p2.y);
+        var x = Math.min(lp.p1.x, lp.p2.x) + ox, y = Math.min(lp.p1.y, lp.p2.y) + oy;
         var w = Math.abs(lp.p2.x - lp.p1.x), h = Math.abs(lp.p2.y - lp.p1.y);
         s.addShape(pptx.ShapeType.line, {
           x: inch(x), y: inch(y), w: inch(Math.max(0.01, w)), h: inch(Math.max(0.01, h)),
@@ -261,7 +288,7 @@
       s.background = { color: hex6(slide.background) };
       var post = { gradients: [], groups: [] };
       plan.slides.push(post);
-      slide.elements.forEach(function (el) { paint(s, el, post, {}); });
+      slide.elements.forEach(function (el) { paint(s, el, post, { offsetX: 0, offsetY: 0 }); });
       if (slide.notes && String(slide.notes).trim()) s.addNotes(String(slide.notes));
     });
 
@@ -352,7 +379,7 @@
     var ext = doc.createElementNS(NSA, 'a:ext');
     ext.setAttribute('cx', String(spec.w)); ext.setAttribute('cy', String(spec.h));
     var chOff = doc.createElementNS(NSA, 'a:chOff');
-    chOff.setAttribute('x', '0'); chOff.setAttribute('y', '0');
+    chOff.setAttribute('x', String(spec.x)); chOff.setAttribute('y', String(spec.y));
     var chExt = doc.createElementNS(NSA, 'a:chExt');
     chExt.setAttribute('cx', String(spec.w)); chExt.setAttribute('cy', String(spec.h));
     xfrm.appendChild(off); xfrm.appendChild(ext); xfrm.appendChild(chOff); xfrm.appendChild(chExt);

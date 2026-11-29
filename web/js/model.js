@@ -6,6 +6,8 @@
     mode: 'focus',          // 'focus' | 'grid'
     currentSlideId: null,
     selection: [],          // element ids on the current slide
+    slideSelection: [],     // slide ids selected in the slide list / grid
+    slideAnchor: null,      // range anchor for shift-click
     cellSel: null,          // { el, r, c } — selected table cell
     tool: 'select',
     zoom: 1,
@@ -52,6 +54,15 @@
     if (type === 'line') { base.fill = null; base.stroke = '#101828'; base.strokeWidth = 3; base.h = 2; }
     if (type === 'ellipse') { base.radius = 0; }
     if (type === 'group') { base.children = []; base.fill = null; }
+    if (type === 'frame') {
+      base.children = []; base.fill = '#FFFFFF'; base.clipContent = true;
+      base.w = 480; base.h = 320; base.name = '프레임';
+    }
+    if (type === 'instance') {
+      base.children = []; base.fill = null; base.componentId = null;
+      base.self = null; base.syncW = null; base.syncH = null;
+      base.name = '인스턴스';
+    }
     if (type === 'table') {
       base.fill = '#FFFFFF'; base.w = 560; base.h = 300;
       base.rows = 3; base.cols = 3;
@@ -102,7 +113,7 @@
   FD.defaultName = function (el) {
     var map = {
       rect: '사각형', ellipse: '원', line: '선', text: '텍스트', image: '이미지',
-      table: '표', chart: '차트', group: '그룹'
+      table: '표', chart: '차트', group: '그룹', frame: '프레임', instance: '인스턴스'
     };
     if (el.type === 'rect' && el.shape && el.shape !== 'rect') {
       return ({ triangle: '삼각형', diamond: '다이아몬드', star: '별', pentagon: '오각형', hexagon: '육각형' })[el.shape] || '도형';
@@ -357,8 +368,13 @@
         var def = FD.newElement(el.type || 'rect');
         var merged = Object.assign({}, def, el);
         merged.id = el.id || def.id;
-        if (merged.type === 'group') {
+        if (FD.isContainer(merged)) {
           merged.children = (el.children || []).map(normEl);
+        }
+        if (merged.type === 'frame' && merged.clipContent == null) merged.clipContent = true;
+        if (merged.type === 'instance' && el.self) {
+          merged.self = Object.assign({}, def, el.self);
+          merged.self.children = [];
         }
         if (merged.type === 'table') {
           var cells = el.cells || [];
@@ -391,6 +407,9 @@
         return s;
       });
       if (!doc.slides.length) doc.slides.push(FD.blankSlide(doc, '슬라이드 1'));
+      doc.components = (doc.components || []).filter(function (c) { return c && c.id; }).map(function (c) {
+        return { id: c.id, name: c.name || '컴포넌트', masterId: c.masterId || null };
+      });
       return doc;
     },
 
@@ -399,6 +418,7 @@
 
     commit: function () {
       if (this.pending == null) return;
+      if (FD.components) FD.components.syncAll();
       var now = JSON.stringify(this.doc);
       if (now !== this.pending) {
         this.undoStack.push(this.pending);
@@ -433,16 +453,14 @@
     afterTimeTravel: function () {
       var ids = {};
       this.doc.slides.forEach(function (s) {
-        s.elements.forEach(function (e) {
-          ids[e.id] = s.id;
-          if (e.type === 'group') (e.children || []).forEach(function (c) { ids[c.id] = s.id; });
-        });
+        FD.walkSlide(s, function (e) { ids[e.id] = s.id; });
       });
       var cur = this.slide(FD.state.currentSlideId);
       if (!cur) FD.state.currentSlideId = this.doc.slides[0].id;
       FD.state.selection = FD.state.selection.filter(function (id) {
         return ids[id] && ids[id] === FD.state.currentSlideId;
       });
+      FD.state.slideSelection = FD.state.slideSelection.filter(function (id) { return !!this.slide(id); }, this);
       FD.state.cellSel = null;
       this.save();
       FD.bus && FD.bus.emit('doc');
@@ -718,7 +736,9 @@
       var s = this.current();
       if (!s) return [];
       ids = ids || FD.state.selection.slice();
-      var groups = s.elements.filter(function (e) { return ids.indexOf(e.id) >= 0 && e.type === 'group'; });
+      var groups = s.elements.filter(function (e) {
+        return ids.indexOf(e.id) >= 0 && (e.type === 'group' || e.type === 'frame');
+      });
       if (!groups.length) { FD.toast('그룹을 선택하세요', true); return []; }
       var out = [];
       this.tx(function () {
@@ -814,10 +834,337 @@
       if (!el || el.type !== 'chart') return;
       this.tx(function () { el.labels = labels; el.values = values; });
       FD.bus.emit('doc');
+    },
+
+    /* ---------- z-order / lock / visibility ---------- */
+    arrange: function (ids, mode) {
+      var s = this.current();
+      if (!s) return;
+      var sel = s.elements.filter(function (e) { return ids.indexOf(e.id) >= 0; });
+      if (!sel.length) return;
+      var self = this;
+      this.tx(function () {
+        var arr = s.elements.slice();
+        if (mode === 'front') {
+          s.elements = arr.filter(function (e) { return ids.indexOf(e.id) < 0; }).concat(sel);
+        } else if (mode === 'back') {
+          s.elements = sel.concat(arr.filter(function (e) { return ids.indexOf(e.id) < 0; }));
+        } else if (mode === 'forward') {
+          for (var i = arr.length - 2; i >= 0; i--) {
+            if (ids.indexOf(arr[i].id) >= 0 && ids.indexOf(arr[i + 1].id) < 0) {
+              var t = arr[i]; arr[i] = arr[i + 1]; arr[i + 1] = t;
+            }
+          }
+          s.elements = arr;
+        } else if (mode === 'backward') {
+          for (var j = 1; j < arr.length; j++) {
+            if (ids.indexOf(arr[j].id) >= 0 && ids.indexOf(arr[j - 1].id) < 0) {
+              var k = arr[j]; arr[j] = arr[j - 1]; arr[j - 1] = k;
+            }
+          }
+          s.elements = arr;
+        }
+      });
+      FD.bus.emit('doc');
+    },
+
+    setLocked: function (ids, locked) {
+      var s = this.current();
+      if (!s) return 0;
+      var els = s.elements.filter(function (e) { return ids.indexOf(e.id) >= 0; });
+      if (!els.length) return 0;
+      this.tx(function () { els.forEach(function (e) { e.locked = !!locked; }); });
+      FD.bus.emit('doc');
+      return els.length;
+    },
+
+    setHidden: function (ids, hidden) {
+      var s = this.current();
+      if (!s) return 0;
+      var els = s.elements.filter(function (e) { return ids.indexOf(e.id) >= 0; });
+      if (!els.length) return 0;
+      this.tx(function () { els.forEach(function (e) { e.visible = hidden ? false : true; }); });
+      FD.state.selection = FD.state.selection.filter(function (id) { return !hidden || ids.indexOf(id) < 0; });
+      FD.bus.emit('doc');
+      return els.length;
+    },
+
+    /* ---------- containers: frame ---------- */
+    /* wrap the given (or selected) top-level elements in a frame or group */
+    wrapSelection: function (kind, ids) {
+      var s = this.current();
+      if (!s) return null;
+      ids = (ids || FD.state.selection).slice();
+      var els = s.elements.filter(function (e) { return ids.indexOf(e.id) >= 0; });
+      if (!els.length) { FD.toast('감쌀 요소를 선택하세요', true); return null; }
+      if (els.length === 1 && el_isContainer(els[0]) && kind === 'frame') {
+        /* already a container — just mark it as a frame when it is a plain group */
+        var only = els[0];
+        if (only.type === 'group') {
+          this.tx(function () { only.type = 'frame'; only.fill = '#FFFFFF'; only.clipContent = false; });
+          FD.bus.emit('doc');
+          return only;
+        }
+      }
+      var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      els.forEach(function (e) {
+        minX = Math.min(minX, e.x); minY = Math.min(minY, e.y);
+        maxX = Math.max(maxX, e.x + e.w); maxY = Math.max(maxY, e.y + e.h);
+      });
+      var bx = FD.round(minX, 1), by = FD.round(minY, 1);
+      var box = FD.newElement(kind === 'frame' ? 'frame' : 'group', {
+        x: bx, y: by, w: FD.round(Math.max(1, maxX - minX), 1), h: FD.round(Math.max(1, maxY - minY), 1),
+        name: kind === 'frame' ? '프레임' : ('그룹 (' + els.length + ')')
+      });
+      if (kind === 'frame') { box.fill = '#FFFFFF'; box.clipContent = false; }
+      box.children = els.map(function (e) {
+        var c = FD.clone(e);
+        c.x = FD.round(c.x - bx, 1);
+        c.y = FD.round(c.y - by, 1);
+        return c;
+      });
+      var topIndex = Math.max.apply(null, els.map(function (e) { return s.elements.indexOf(e); }));
+      var before = s.elements.slice(0, topIndex).filter(function (e) { return ids.indexOf(e.id) < 0; }).length;
+      this.tx(function () {
+        s.elements = s.elements.filter(function (e) { return ids.indexOf(e.id) < 0; });
+        s.elements.splice(before, 0, box);
+      });
+      FD.state.selection = [box.id];
+      FD.state.cellSel = null;
+      FD.bus.emit('doc');
+      return box;
+    },
+
+    /* ---------- slide multi-selection ---------- */
+    setSlideSelection: function (ids, primaryId, keepAnchor) {
+      var valid = (ids || []).filter(function (id) { return !!this.slide(id); }, this);
+      FD.state.slideSelection = valid;
+      if (primaryId && valid.indexOf(primaryId) >= 0) FD.state.currentSlideId = primaryId;
+      else if (valid.length) FD.state.currentSlideId = valid[valid.length - 1];
+      if (!keepAnchor) FD.state.slideAnchor = primaryId || FD.state.currentSlideId;
+      FD.state.selection = [];
+      FD.state.cellSel = null;
+      FD.bus.emit('doc');
+      FD.bus.emit('slide-selection');
+      return valid;
+    },
+    selectedSlideIds: function () {
+      var self = this;
+      var list = (FD.state.slideSelection || []).filter(function (id) { return !!self.slide(id); });
+      if (!list.length && FD.state.currentSlideId) list = [FD.state.currentSlideId];
+      return list;
+    },
+    slideRange: function (fromId, toId) {
+      var a = this.indexOfSlide(fromId), b = this.indexOfSlide(toId);
+      if (a < 0 || b < 0) return toId ? [toId] : [];
+      var lo = Math.min(a, b), hi = Math.max(a, b), out = [];
+      for (var i = lo; i <= hi; i++) out.push(this.doc.slides[i].id);
+      return out;
+    },
+
+    /* copy slides into a portable payload (ids are re-made on paste) */
+    snapshotSlides: function (ids) {
+      var self = this;
+      var list = (ids && ids.length ? ids : this.selectedSlideIds()).map(function (id) {
+        return self.slide(id);
+      }).filter(Boolean);
+      var slideCopies = FD.clone(list);
+      /* components whose master lives on one of these slides travel with them */
+      var used = {};
+      slideCopies.forEach(function (s) {
+        FD.walkSlide(s, function (el) {
+          if (el.componentId) used[el.componentId] = true;
+          if (el.isMaster && el.componentId) used[el.componentId] = true;
+        });
+      });
+      var comps = (this.doc.components || []).filter(function (c) { return used[c.id]; }).map(FD.clone);
+      return {
+        app: 'figdeck', kind: 'slides', version: 2,
+        slideW: this.doc.slideW, slideH: this.doc.slideH, aspect: this.doc.aspect,
+        createdAt: new Date().toISOString(),
+        components: comps,
+        slides: slideCopies
+      };
+    },
+
+    /* insert slides after `afterId` (defaults to the current slide); returns new ids */
+    pasteSlides: function (payload, afterId, atStart) {
+      if (!payload || !payload.slides || !payload.slides.length) return [];
+      var self = this;
+      var sx = (payload.slideW || this.doc.slideW) ? this.doc.slideW / (payload.slideW || this.doc.slideW) : 1;
+      var made = [];
+      var known = {};
+      (this.doc.components || []).forEach(function (c) { known[c.id] = true; });
+
+      var remap = function (el, map) {
+        var old = el.id;
+        el.id = FD.uid('el_');
+        map[old] = el.id;
+        (el.children || []).forEach(function (c) { remap(c, map); });
+        return el;
+      };
+
+      this.tx(function () {
+        var at = atStart === true ? 0 : (afterId ? self.indexOfSlide(afterId) + 1 : self.indexOfSlide(FD.state.currentSlideId) + 1);
+        var compMap = {};
+        payload.slides.forEach(function (src) {
+          var copy = FD.clone(src);
+          copy.id = FD.uid('sl_');
+          var map = {};
+          copy.elements = (copy.elements || []).map(function (e) { return remap(FD.clone(e), map); });
+          if (Math.abs(sx - 1) > 0.001) copy.elements.forEach(function (e) { scaleTo(e, sx); });
+
+          /* component masters that came with the slides become real components again */
+          (payload.components || []).forEach(function (comp) {
+            if (compMap[comp.id] || !map[comp.masterId]) return;
+            var newComp = { id: FD.uid('cmp_'), name: comp.name || '컴포넌트', masterId: map[comp.masterId] };
+            FD.model.doc.components = FD.model.doc.components || [];
+            FD.model.doc.components.push(newComp);
+            known[newComp.id] = true;
+            compMap[comp.id] = newComp.id;
+            FD.walkSlide(copy, function (el) { if (el.id === newComp.masterId) { el.isMaster = true; el.componentId = newComp.id; } });
+          });
+
+          FD.walkSlide(copy, function (el) {
+            if (!el.componentId) return;
+            if (compMap[el.componentId]) el.componentId = compMap[el.componentId];
+            else if (!known[el.componentId]) { el.componentId = null; delete el.isMaster; }
+          });
+
+          self.doc.slides.splice(at++, 0, copy);
+          made.push(copy.id);
+        });
+      });
+      FD.state.slideSelection = made.slice();
+      FD.state.selection = [];
+      if (made.length) FD.state.currentSlideId = made[0];
+      FD.bus.emit('doc');
+      FD.bus.emit('slide-selection');
+      return made;
+    },
+
+    duplicateSlides: function (ids) {
+      var self = this;
+      var list = (ids && ids.length ? ids : this.selectedSlideIds()).slice();
+      if (!list.length) return [];
+      var made = [];
+      this.tx(function () {
+        list.forEach(function (id) {
+          var idx = self.indexOfSlide(id);
+          var src = self.doc.slides[idx];
+          if (!src) return;
+          var copy = FD.clone(src);
+          copy.id = FD.uid('sl_');
+          copy.name = src.name + ' 복사';
+          copy.elements = (copy.elements || []).map(function (e) { return FD.reid(FD.clone(e)); });
+          self.doc.slides.splice(idx + 1 + made.length, 0, copy);
+          made.push(copy.id);
+        });
+      });
+      FD.state.slideSelection = made.slice();
+      FD.state.selection = [];
+      if (made.length) FD.state.currentSlideId = made[0];
+      FD.bus.emit('doc');
+      FD.bus.emit('slide-selection');
+      return made;
+    },
+
+    deleteSlides: function (ids) {
+      var self = this;
+      var list = (ids && ids.length ? ids : this.selectedSlideIds()).slice()
+        .filter(function (id) { return !!self.slide(id); });
+      if (!list.length) return 0;
+      if (this.doc.slides.length - list.length < 1) { FD.toast('마지막 슬라이드는 삭제할 수 없어요', true); return 0; }
+      var nextIdx = this.indexOfSlide(list[0]);
+      this.tx(function () {
+        self.doc.slides = self.doc.slides.filter(function (s) { return list.indexOf(s.id) < 0; });
+      });
+      var next = this.doc.slides[Math.min(nextIdx, this.doc.slides.length - 1)];
+      FD.state.currentSlideId = next.id;
+      FD.state.slideSelection = [next.id];
+      FD.state.selection = [];
+      FD.bus.emit('doc');
+      FD.bus.emit('slide-selection');
+      return list.length;
+    },
+
+    /* move a block of selected slides one place up (-1) or down (+1) */
+    moveSlides: function (ids, dir) {
+      var self = this;
+      var list = (ids && ids.length ? ids : this.selectedSlideIds()).slice();
+      var indexes = list.map(function (id) { return self.indexOfSlide(id); })
+        .filter(function (i) { return i >= 0; }).sort(function (a, b) { return a - b; });
+      if (!indexes.length) return false;
+      if (dir < 0 && indexes[0] === 0) return false;
+      if (dir > 0 && indexes[indexes.length - 1] === this.doc.slides.length - 1) return false;
+      this.tx(function () {
+        var order = dir < 0 ? indexes : indexes.slice().reverse();
+        var arr = self.doc.slides;
+        order.forEach(function (i) {
+          var j = i + dir;
+          var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+        });
+      });
+      FD.bus.emit('doc');
+      FD.bus.emit('slide-selection');
+      return true;
     }
   };
 
+  function el_isContainer(el) {
+    return !!el && (el.type === 'group' || el.type === 'frame' || el.type === 'instance');
+  }
+
+  /* scale an element tree into a different slide width */
+  function scaleTo(el, s) {
+    el.x = FD.round(el.x * s, 1);
+    el.y = FD.round(el.y * s, 1);
+    el.w = FD.round(el.w * s, 1);
+    el.h = FD.round(el.h * s, 1);
+    (el.children || []).forEach(function (c) { scaleTo(c, s); });
+  }
+
   model.save = FD.debounce(function () { model.autosave(); }, 350);
+
+  /* ───────────────────── style copy / paste (Ctrl+Alt+C · Ctrl+Alt+V) ───────────────────── */
+  var STYLE_KEYS = [
+    'fill', 'fillType', 'gradient', 'stroke', 'strokeWidth', 'radius', 'shadow', 'opacity',
+    'fontFamily', 'fontSize', 'fontWeight', 'align', 'valign', 'color', 'lineHeight', 'letterSpacing',
+    'bullet', 'textPad', 'clipContent',
+    'headerRow', 'headerFill', 'headerColor', 'borderColor', 'borderWidth', 'cellPad',
+    'chartType', 'seriesName', 'chartTitle', 'showLegend', 'palette'
+  ];
+
+  FD.styles = {
+    copied: null,
+    copy: function (els) {
+      if (!els || !els.length) return null;
+      var src = els[0];
+      var style = { type: src.type, name: src.name };
+      STYLE_KEYS.forEach(function (k) {
+        if (src[k] !== undefined) style[k] = FD.clone(src[k]);
+      });
+      this.copied = style;
+      return style;
+    },
+    paste: function (els) {
+      var style = this.copied;
+      if (!style || !els || !els.length) return 0;
+      var n = 0;
+      FD.model.tx(function () {
+        els.forEach(function (el) {
+          STYLE_KEYS.forEach(function (k) {
+            if (style[k] === undefined) return;
+            if (k === 'clipContent' && el.type !== 'frame') return;
+            el[k] = FD.clone(style[k]);
+          });
+          n++;
+        });
+      });
+      FD.bus.emit('doc');
+      return n;
+    }
+  };
 
   FD.model = model;
 })(window.FD);

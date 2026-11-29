@@ -1627,6 +1627,573 @@ def mcp_deck_opens_in_editor(page):
                     for e in d2["slides"][0]["elements"]), "table cell round trip")
 
 
+# ─────────────────────────── 3차 확장 (우클릭·프레임·컴포넌트·슬라이드 다중 선택) ───────────────────────────
+
+def right_click(page, x, y):
+    page.mouse.click(x, y, button="right")
+    page.wait_for_timeout(240)
+
+
+def ctx_labels(page):
+    return page.evaluate("FigDeck.contextMenu.labels()")
+
+
+def ctx_click(page, item_id):
+    page.click(f'#context-menu [data-testid="ctx-{item_id}"]')
+    page.wait_for_timeout(280)
+
+
+def FigDeck_slide(page, el_id):
+    return page.evaluate("id => FigDeck.slideOf(id)", el_id)
+
+
+def select_slide(page, index):
+    page.click(f'[data-testid="slide-item-{index}"]')
+    page.wait_for_timeout(220)
+
+
+@test
+def context_menu_canvas_options(page):
+    """빈 캔버스 우클릭 → 붙여넣기·모두 선택·화면 맞춤·새 슬라이드 메뉴가 뜨고 동작한다."""
+    d = doc(page)
+    sid = d["slides"][0]["id"]
+    c = canvas_box(page, sid)
+    right_click(page, c["x"] + 30, c["y"] + c["height"] - 30)
+    assert_true(page.evaluate("FigDeck.contextMenu.isOpen()"), "canvas menu open")
+    labels = ctx_labels(page)
+    for want in ["여기에 붙여넣기", "모두 선택", "화면에 맞춤", "새 슬라이드 추가", "슬라이드 이미지로 복사"]:
+        assert_true(want in labels, f"{want} in {labels}")
+    assert_true(page.locator("#context-menu .ctx-item .c-ico svg").count() >= 8, "custom svg icons on rows")
+    assert_eq(page.locator('#context-menu [data-testid="ctx-select-all"] .kbd').inner_text(), "Ctrl+A", "shortcut badge")
+    assert_eq(page.locator("#context-menu .ctx-item .kbd").first.evaluate("n => n.getBoundingClientRect().right"),
+              page.locator("#context-menu .ctx-item").first.evaluate("n => n.getBoundingClientRect().right - 8"),
+              "badges right aligned")
+    assert_eq(len(page.evaluate("document.body.innerText.match(/[\\u{1F300}-\\u{1FAFF}]/gu) || []")), 0, "no OS emoji")
+
+    before = len(slides(page))
+    ctx_click(page, "add-slide")
+    assert_eq(len(slides(page)), before + 1, "slide added from menu")
+    assert_eq(page.evaluate("FigDeck.contextMenu.isOpen()"), False, "menu closed after action")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def context_menu_clamps_and_flips_at_viewport_edge(page):
+    """뷰포트 가장자리에서 메뉴가 안쪽으로 뒤집히고 잘리지 않는다."""
+    page.evaluate("""() => {
+        FD.contextMenu.open(window.innerWidth - 4, window.innerHeight - 4,
+            [{ id: 'probe', label: '프로브', icon: 'copy' }]);
+    }""")
+    page.wait_for_timeout(120)
+    b = page.evaluate("FigDeck.contextMenu.box()")
+    assert_true(b["x"] >= 0 and b["y"] >= 0, f"inside top-left {b}")
+    assert_true(b["x"] + b["w"] <= 1500 and b["y"] + b["h"] <= 950, f"clamped inside viewport {b}")
+    assert_true(b["x"] < 1500 - 100, "flipped left of the pointer")
+    page.evaluate("""() => {
+        FD.contextMenu.open(window.innerWidth - 4, 120,
+            [{ id: 'probe', label: '프로브', icon: 'copy' }]);
+    }""")
+    page.wait_for_timeout(120)
+    b2 = page.evaluate("FigDeck.contextMenu.box()")
+    assert_true(b2["x"] + b2["w"] <= 1500, f"right edge inside {b2}")
+    assert_true(b2["x"] < 1500, "flipped to the left of the cursor")
+    page.keyboard.press("Escape")
+    assert_eq(page.evaluate("FigDeck.contextMenu.isOpen()"), False, "escape closes")
+
+
+@test
+def context_menu_element_items(page):
+    """요소 우클릭 → 잘라내기·복사·스타일·정렬·프레임·컴포넌트·잠금 항목과 단축키 배지."""
+    el = first_text_el(page)
+    b = el_box(page, el["id"])
+    right_click(page, b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+    assert_eq(state(page)["selection"], [el["id"]], "right-click selects the element")
+    labels = ctx_labels(page)
+    for want in ["잘라내기", "복사", "붙여넣기", "스타일 복사", "스타일 붙여넣기", "복제", "삭제",
+                 "맨 앞으로", "한 단계 앞으로", "한 단계 뒤로", "맨 뒤로",
+                 "프레임으로 감싸기", "컴포넌트로 등록", "잠금", "숨기기"]:
+        assert_true(want in labels, f"{want} in {labels}")
+    assert_eq(page.locator('#context-menu [data-testid="ctx-copy"] .kbd').inner_text(), "Ctrl+C", "copy badge")
+    assert_eq(page.locator('#context-menu [data-testid="ctx-frame"] .kbd').inner_text(), "Ctrl+Alt+G", "frame badge")
+    assert_eq(page.locator('#context-menu [data-testid="ctx-component"] .kbd').inner_text(), "Ctrl+Alt+K", "component badge")
+    assert_eq(page.locator('#context-menu [data-testid="ctx-front"] .kbd').inner_text(), "]", "front badge")
+
+    n = len(slides(page)[0]["elements"])
+    ctx_click(page, "duplicate")
+    assert_eq(len(slides(page)[0]["elements"]), n + 1, "duplicate from menu")
+    assert_eq(page.evaluate("FigDeck.contextMenu.isOpen()"), False, "menu closed")
+
+
+@test
+def context_menu_layer_and_slide(page):
+    """레이어 행 우클릭 잠금, 슬라이드 썸네일 우클릭 복제."""
+    el = first_text_el(page)
+    row = page.locator(f'.layer-row[data-el="{el["id"]}"]').first.bounding_box()
+    right_click(page, row["x"] + 60, row["y"] + row["height"] / 2)
+    labels = ctx_labels(page)
+    assert_true("잠금" in labels and "숨기기" in labels, str(labels))
+    ctx_click(page, "lock")
+    assert_eq(find_el(page, el["id"])["locked"], True, "locked from layer menu")
+    row = page.locator(f'.layer-row[data-el="{el["id"]}"]').first.bounding_box()
+    right_click(page, row["x"] + 60, row["y"] + row["height"] / 2)
+    assert_true("잠금 해제" in ctx_labels(page), "unlock label offered")
+    ctx_click(page, "lock")
+    assert_eq(find_el(page, el["id"])["locked"], False, "unlocked again")
+
+    n = len(slides(page))
+    item = page.locator('[data-testid="slide-item-2"]').bounding_box()
+    right_click(page, item["x"] + 20, item["y"] + 20)
+    labels = ctx_labels(page)
+    for want in ["슬라이드 복제", "슬라이드 삭제", "위로 이동", "아래로 이동", "이미지로 복사 (PNG)"]:
+        assert_true(want in labels, f"{want} in {labels}")
+    ctx_click(page, "dup")
+    assert_eq(len(slides(page)), n + 1, "slide duplicated from thumbnail menu")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def context_menu_multi_align_submenu(page):
+    """다중 선택 우클릭 → 정렬 서브메뉴 → 왼쪽 정렬."""
+    select_slide(page, 3)
+    els = slides(page)[2]["elements"]
+    p = [e for e in els if e["type"] == "rect"][:2]
+    page.evaluate("ids => FigDeck.select(ids)", [e["id"] for e in p])
+    page.wait_for_timeout(150)
+    b = el_box(page, p[0]["id"])
+    right_click(page, b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+    labels = ctx_labels(page)
+    assert_true("그룹화" in labels, "group offered for multi selection")
+    assert_eq(page.locator('#context-menu [data-testid="ctx-align"]').count(), 1, "align submenu entry")
+    page.hover('#context-menu [data-testid="ctx-align"]')
+    page.wait_for_timeout(220)
+    assert_true(page.locator('[data-testid="context-submenu"]').count() == 1, "submenu opened")
+    page.click('[data-testid="context-submenu"] [data-testid="ctx-align-left"]')
+    page.wait_for_timeout(300)
+    a1, a2 = find_el(page, p[0]["id"]), find_el(page, p[1]["id"])
+    assert_close(a1["x"], a2["x"], 0.5, "both aligned to the same left edge")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def cut_select_all_style_and_arrange(page):
+    """Ctrl+X/V 잘라내기·붙여넣기, Ctrl+A 모두 선택, 스타일 복붙, ] [ 순서 변경."""
+    el = first_text_el(page)
+    click_el(page, el["id"])
+    n = len(slides(page)[0]["elements"])
+    page.keyboard.press("Control+x")
+    page.wait_for_timeout(250)
+    assert_eq(len(slides(page)[0]["elements"]), n - 1, "cut removed it")
+    page.keyboard.press("Control+v")
+    page.wait_for_timeout(300)
+    assert_eq(len(slides(page)[0]["elements"]), n, "paste restored it")
+
+    page.keyboard.press("Control+a")
+    page.wait_for_timeout(200)
+    vis = [e["id"] for e in slides(page)[0]["elements"] if e.get("visible") is not False]
+    assert_eq(sorted(state(page)["selection"]), sorted(vis), "select all elements")
+
+    texts = [e for e in slides(page)[0]["elements"] if e["type"] == "text"]
+    a, b = texts[0], texts[1]
+    page.evaluate("id => FD.model.tx(() => { FD.model.locate(id).el.fill = '#FF0055'; })", a["id"])
+    page.evaluate("id => FigDeck.select([id])", a["id"])
+    page.keyboard.press("Control+Alt+c")
+    page.wait_for_timeout(150)
+    page.evaluate("id => FigDeck.select([id])", b["id"])
+    page.keyboard.press("Control+Alt+v")
+    page.wait_for_timeout(300)
+    assert_eq(find_el(page, b["id"])["fill"].upper(), "#FF0055", "style pasted")
+
+    page.evaluate("id => FigDeck.select([id])", a["id"])
+    page.keyboard.press("]")
+    page.wait_for_timeout(200)
+    assert_eq(slides(page)[0]["elements"][-1]["id"], a["id"], "brought to front")
+    page.keyboard.press("[")
+    page.wait_for_timeout(200)
+    assert_eq(slides(page)[0]["elements"][0]["id"], a["id"], "sent to back")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def frame_wrap_tool_move_and_layer_tree(page):
+    """Ctrl+Alt+G 프레임으로 감싸기, 프레임 이동 시 자식 동반, 레이어 계층, F 도구."""
+    select_slide(page, 2)
+    els = slides(page)[1]["elements"]
+    two = [els[0]["id"], els[1]["id"]]
+    page.evaluate("ids => FigDeck.select(ids)", two)
+    page.keyboard.press("Control+Alt+g")
+    page.wait_for_timeout(400)
+    fid = state(page)["selection"][0]
+    frame = find_el(page, fid)
+    assert_eq(frame["type"], "frame", "frame created")
+    assert_eq(len(frame["children"]), 2, "frame holds both elements")
+    assert_eq(frame["w"], max(e["w"] for e in els[:2]), "frame wraps the selection width")
+    assert_eq(page.locator(f'.el[data-el="{fid}"] .frame-clip > .el').count(), 2, "frame renders children")
+    assert_true(page.locator(f'.el[data-el="{fid}"] .frame-label').count() == 1, "frame label shown")
+
+    caret = f'.layer-row[data-el="{fid}"] .caret-btn'
+    page.click(caret)
+    page.wait_for_timeout(250)
+    kids = page.locator(f'.layer-row[data-el="{fid}"] + .layer-row').count()
+    assert_true(kids >= 1, "children rows under the frame")
+    assert_true(page.locator('.layer-row.depth-1').count() >= 2, "nested layer indentation")
+
+    f0 = find_el(page, fid)
+    child_x = f0["children"][0]["x"]
+    fb = el_box(page, fid)
+    c = canvas_box(page, f0 and slides(page)[1]["id"])
+    scale = c["width"] / 1280
+    drag(page, fb["x"] + fb["width"] / 2, fb["y"] + 6, fb["x"] + fb["width"] / 2 + 120,
+         fb["y"] + 6 + 60, steps=12)
+    page.wait_for_timeout(250)
+    f1 = find_el(page, fid)
+    assert_close(f1["x"], f0["x"] + 120 / scale, 6, "frame moved")
+    assert_eq(f1["children"][0]["x"], child_x, "child keeps local coords (moves with frame)")
+    moved = el_box(page, fid)
+    assert_close(moved["x"] - fb["x"], 120, 3, "rendered frame followed the pointer")
+
+    page.keyboard.press("f")
+    page.wait_for_timeout(100)
+    assert_eq(state(page)["tool"], "frame", "frame tool selected by F")
+    c = canvas_box(page, slides(page)[1]["id"])
+    drag(page, c["x"] + 40, c["y"] + 40, c["x"] + 40 + 200 * scale, c["y"] + 40 + 140 * scale)
+    page.wait_for_timeout(250)
+    last = slides(page)[1]["elements"][-1]
+    assert_eq(last["type"], "frame", "frame drawn with the tool")
+    assert_close(last["w"], 200, 10, "drawn frame width")
+    assert_eq(state(page)["tool"], "select", "tool back to select")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def frame_and_instance_pptx_export(page):
+    """프레임 배경 + 자식 객체, 인스턴스 내용이 .pptx에 네이티브 객체로 절대 좌표로 나간다."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    select_slide(page, 2)
+    els = slides(page)[1]["elements"]
+    page.evaluate("ids => FigDeck.select(ids)", [els[0]["id"], els[1]["id"]])
+    page.keyboard.press("Control+Alt+g")
+    page.wait_for_timeout(350)
+    fid = state(page)["selection"][0]
+    frame = find_el(page, fid)
+    page.keyboard.press("Control+Alt+k")
+    page.wait_for_timeout(350)
+    comps = page.evaluate("FigDeck.components.list()")
+    assert_eq(len(comps), 1, "component registered")
+    inst_id = page.evaluate("id => FigDeck.components.addInstance(id)", comps[0]["id"])
+    page.wait_for_timeout(350)
+    inst = find_el(page, inst_id)
+    assert_eq(inst["type"], "instance", "instance placed")
+
+    path = os.path.join(OUT, "frame-instance.pptx")
+    with page.expect_download(timeout=60000) as dl:
+        page.click("[data-testid=btn-export]")
+    dl.value.save_as(path)
+
+    ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+          "p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
+    xml = zipfile.ZipFile(path).read("ppt/slides/slide2.xml")
+    root = ET.fromstring(xml)
+    boxes = {}
+    for sp in root.iter("{%s}sp" % ns["p"]):
+        name = sp.find(".//p:cNvPr", ns).get("name")
+        off = sp.find(".//a:off", ns)
+        ext = sp.find(".//a:ext", ns)
+        boxes[name] = (int(off.get("x")) / 9525, int(off.get("y")) / 9525,
+                       int(ext.get("cx")) / 9525, int(ext.get("cy")) / 9525)
+
+    assert_true(f"fd-{fid}-frame" in boxes, f"frame background shape ({sorted(boxes)[:4]})")
+    fb = boxes[f"fd-{fid}-frame"]
+    assert_close(fb[0], frame["x"], 1.2, "frame x")
+    assert_close(fb[1], frame["y"], 1.2, "frame y")
+    child = frame["children"][0]
+    cname = f"fd-{child['id']}"
+    assert_true(cname in boxes, "frame child exported")
+    assert_close(boxes[cname][0], frame["x"] + child["x"], 1.2, "child absolute x inside frame")
+
+    assert_true(f"fd-{inst_id}-self" in boxes, "instance background shape")
+    ick = inst["children"][0]
+    assert_true(f"fd-{ick['id']}" in boxes, "instance child exported")
+    assert_close(boxes[f"fd-{ick['id']}"][0], inst["x"] + ick["x"], 1.2, "instance child absolute x")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def component_register_instance_sync_detach(page):
+    """컴포넌트 등록 → 패널에서 인스턴스 배치 → 마스터 수정 시 실시간 동기화 → 분리."""
+    master = first_text_el(page)
+    click_el(page, master["id"])
+    page.keyboard.press("Control+Alt+k")
+    page.wait_for_timeout(400)
+    comps = page.evaluate("FigDeck.components.list()")
+    assert_eq(len(comps), 1, "one component")
+    assert_eq(page.evaluate("id => FigDeck.element(id).isMaster", master["id"]), True, "master flag")
+    assert_eq(page.locator(".component-row").count(), 1, "component panel row")
+    assert_eq(page.text_content("#component-count"), "1", "component count pill")
+
+    page.click('[data-testid="component-add-1"]')
+    page.wait_for_timeout(400)
+    inst_id = state(page)["selection"][0]
+    inst = find_el(page, inst_id)
+    assert_eq(inst["type"], "instance", "instance element")
+    assert_eq(inst["children"][0]["text"], master["text"], "instance copies master content")
+    assert_eq(page.locator('[data-testid="component-row-1"] .c-meta').inner_text(), "1개", "usage count")
+
+    page.evaluate("id => FigDeck.select([id])", master["id"])
+    page.wait_for_timeout(150)
+    page.fill("#insp-text", "동기화 확인")
+    page.evaluate("document.activeElement.blur()")
+    page.wait_for_timeout(450)
+    synced = find_el(page, inst_id)
+    assert_eq(synced["children"][0]["text"], "동기화 확인", "instance followed master edit")
+    assert_true("동기화 확인" in page.inner_text(f'.el[data-el="{inst_id}"]'), "instance rendered the new text")
+
+    # a second instance on another slide must follow the same master
+    page.click('[data-testid="slide-item-2"]')
+    page.wait_for_timeout(300)
+    page.click('[data-testid="component-add-1"]')
+    page.wait_for_timeout(400)
+    inst_b = state(page)["selection"][0]
+    assert_true(inst_b != inst_id, "second instance created")
+    assert_eq(FigDeck_slide(page, inst_b), slides(page)[1]["id"], "second instance lives on slide 2")
+    page.click('[data-testid="slide-item-1"]')
+    page.wait_for_timeout(300)
+    page.evaluate("id => FigDeck.select([id])", master["id"])
+    page.wait_for_timeout(150)
+    page.fill("#insp-text", "다른 슬라이드도")
+    page.evaluate("document.activeElement.blur()")
+    page.wait_for_timeout(450)
+    assert_eq(find_el(page, inst_id)["children"][0]["text"], "다른 슬라이드도", "slide 1 instance synced")
+    assert_eq(find_el(page, inst_b)["children"][0]["text"], "다른 슬라이드도", "slide 2 instance synced")
+
+    page.evaluate("id => FigDeck.select([id])", inst_id)
+    page.wait_for_timeout(150)
+    page.keyboard.press("Control+Alt+v")   # style paste must not touch the instance content
+    page.wait_for_timeout(150)
+    det = page.evaluate("() => FigDeck.components.detach()")
+    page.wait_for_timeout(350)
+    assert_true(det is not None, "detached element returned")
+    assert_eq(page.evaluate("id => FigDeck.element(id).componentId || null", det), None, "no component link")
+    page.evaluate("id => FigDeck.select([id])", master["id"])
+    page.fill("#insp-text", "분리 후")
+    page.evaluate("document.activeElement.blur()")
+    page.wait_for_timeout(400)
+    assert_eq(find_el(page, det)["type"], "text", "detached single-element component is a plain object")
+    assert_eq(find_el(page, det)["text"], "다른 슬라이드도", "detached copy stops syncing")
+
+    # persistence: the component and its links survive a JSON round trip
+    comp_id = page.evaluate("FigDeck.components.list()[0].id")
+    inst2 = page.evaluate("id => FigDeck.components.addInstance(id)", comp_id)
+    page.wait_for_timeout(300)
+    data = page.evaluate("FigDeck.getDoc()")
+    page.evaluate("t => FigDeck.loadJsonText(t)", json.dumps(data))
+    page.wait_for_timeout(400)
+    comps2 = page.evaluate("FigDeck.components.list()")
+    assert_eq(len(comps2), 1, "component restored")
+    assert_eq(find_el(page, inst2)["componentId"], comps2[0]["id"], "instance link restored")
+    page.evaluate("id => FigDeck.select([id])", master["id"])
+    page.fill("#insp-text", "복원 후")
+    page.evaluate("document.activeElement.blur()")
+    page.wait_for_timeout(400)
+    assert_eq(find_el(page, inst2)["children"][0]["text"], "복원 후", "sync works after reload")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def slide_multi_select_range_and_toggle(page):
+    """슬라이드 목록 Shift+클릭 범위 선택 · Ctrl+클릭 개별 토글 (그리드 뷰 포함)."""
+    select_slide(page, 1)
+    page.click('[data-testid="slide-item-3"]', modifiers=["Shift"])
+    page.wait_for_timeout(300)
+    sel = state(page)["slideSelection"]
+    assert_eq(len(sel), 3, f"range of three slides {sel}")
+    assert_eq(page.locator(".slide-item.selected").count(), 3, "three thumbnails highlighted")
+
+    page.click('[data-testid="slide-item-2"]', modifiers=["Control"])
+    page.wait_for_timeout(280)
+    sel = state(page)["slideSelection"]
+    assert_eq(len(sel), 2, "ctrl-click removed one slide")
+    assert_true(slides(page)[1]["id"] not in sel, "middle slide deselected")
+    page.click('[data-testid="slide-item-2"]', modifiers=["Control"])
+    page.wait_for_timeout(280)
+    assert_eq(len(state(page)["slideSelection"]), 3, "ctrl-click added it back")
+
+    page.keyboard.press("g")
+    page.wait_for_timeout(450)
+    page.locator(".slide-cell .cell-label").nth(0).click()
+    page.wait_for_timeout(350)
+    assert_eq(len(state(page)["slideSelection"]), 1, "grid plain click selects one slide")
+    page.locator(".slide-cell .cell-label").nth(2).click(modifiers=["Control"])
+    page.wait_for_timeout(350)
+    assert_eq(len(state(page)["slideSelection"]), 2, "grid ctrl-click adds a slide")
+    assert_eq(page.locator(".slide-cell.selected").count(), 2, "grid cells highlighted")
+    page.locator(".slide-cell .cell-label").nth(1).click(modifiers=["Shift"])
+    page.wait_for_timeout(350)
+    assert_eq(len(state(page)["slideSelection"]), 2, "grid shift-click selects the range")
+    page.keyboard.press("g")
+    page.wait_for_timeout(300)
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def slide_multi_copy_paste_across_windows(page):
+    """선택한 슬라이드 여러 장을 시스템 클립보드(JSON)로 복사해 다른 창에서 붙여넣는다."""
+    ctx = page.context
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+    select_slide(page, 1)
+    page.click('[data-testid="slide-item-2"]', modifiers=["Shift"])
+    page.wait_for_timeout(300)
+    copied = state(page)["slideSelection"]
+    assert_eq(len(copied), 2, "two slides selected")
+    before = doc(page)
+    page.keyboard.press("Control+c")
+    page.wait_for_timeout(400)
+    clip = page.evaluate("navigator.clipboard.readText()")
+    assert_true(clip.startswith("XYNXPPT-SLIDES:1"), "json marker on the system clipboard")
+    payload = json.loads(clip.split("\n", 1)[1])
+    assert_eq(len(payload["slides"]), 2, "payload carries both slides")
+    assert_eq(page.evaluate("FigDeck.clipboard().buffer"), True, "localStorage buffer written")
+    assert_eq(page.evaluate("localStorage.getItem('%s').length" % "xynxppt-slide-clipboard") > 100, True,
+              "shared buffer present")
+
+    other = ctx.new_page()
+    other.goto(page.url)
+    other.wait_for_selector("body[data-ready='1']")
+    other.wait_for_timeout(300)
+    assert_eq(other.evaluate("FigDeck.getDoc().slides.length"), 3, "second window starts with 3 slides")
+    other.click('[data-testid="slide-item-1"]')
+    other.wait_for_timeout(150)
+    other.keyboard.press("Control+v")
+    other.wait_for_timeout(900)
+    d2 = other.evaluate("FigDeck.getDoc()")
+    assert_eq(len(d2["slides"]), 5, "both slides pasted in the other window")
+    names = [s["name"] for s in d2["slides"]]
+    expected = [s["name"] for s in before["slides"]]
+    assert_eq(names[1:3], expected[0:2], f"pasted right after slide 1 {names}")
+    pasted_ids = [e["id"] for s in d2["slides"][1:3] for e in s["elements"]]
+    original_ids = [e["id"] for s in before["slides"][0:2] for e in s["elements"]]
+    assert_true(not set(pasted_ids) & set(original_ids), "pasted slides got fresh element ids")
+    assert_eq(len(other.evaluate("FigDeck.getState()")["slideSelection"]), 2, "pasted slides selected")
+    other.close()
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def slide_multi_duplicate_and_delete(page):
+    """Ctrl+D 여러 장 복제, Delete 여러 장 삭제."""
+    select_slide(page, 1)
+    page.click('[data-testid="slide-item-3"]', modifiers=["Shift"])
+    page.wait_for_timeout(300)
+    n = len(slides(page))
+    page.keyboard.press("Control+d")
+    page.wait_for_timeout(600)
+    assert_eq(len(slides(page)), n + 3, "three slides duplicated")
+    assert_eq(len(state(page)["slideSelection"]), 3, "duplicates selected")
+    assert_eq(sum(1 for s in slides(page) if s["name"].endswith("복사")), 3, "copy names")
+    page.keyboard.press("Delete")
+    page.wait_for_timeout(600)
+    assert_eq(len(slides(page)), n, "three slides deleted")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def slide_image_copy_to_clipboard(page):
+    """Ctrl+Shift+C / 메뉴 → 고해상도 PNG(3200×1800)가 시스템 클립보드에 들어간다."""
+    ctx = page.context
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+    page2 = ctx.new_page()
+    page2.goto(page.url)
+    page2.wait_for_selector("body[data-ready='1']")
+    page2.wait_for_timeout(300)
+
+    def read_clipboard_image():
+        return page2.evaluate("""async () => {
+            if (!navigator.clipboard || !navigator.clipboard.read) return null;
+            const items = await navigator.clipboard.read();
+            for (const item of items) {
+                if (item.types.indexOf('image/png') < 0) continue;
+                const blob = await item.getType('image/png');
+                const buf = new Uint8Array(await blob.arrayBuffer());
+                const bmp = await createImageBitmap(blob);
+                return { type: 'image/png', size: blob.size, width: bmp.width, height: bmp.height,
+                         magic: String.fromCharCode(buf[0], buf[1], buf[2], buf[3]) };
+            }
+            return null;
+        }""")
+
+    meta = page2.evaluate("() => FigDeck.copySlideImage()")
+    page2.wait_for_timeout(400)
+    assert_eq(meta["width"], 3200, "high-res width")
+    assert_eq(meta["height"], 1800, "high-res height")
+    assert_true(meta["bytes"] > 20000, f"png has content ({meta['bytes']} bytes)")
+    clip = read_clipboard_image()
+    if clip is not None:
+        assert_eq(meta["via"], "clipboard", "written to the system clipboard")
+        assert_eq(clip["type"], "image/png", "png clipboard item")
+        assert_eq(clip["magic"], "\x89PNG", "real PNG bytes")
+        assert_eq((clip["width"], clip["height"]), (3200, 1800), "clipboard image is high resolution")
+    else:                                   # clipboard read unavailable → the PNG download fallback fired
+        assert_true(meta["via"] in ("clipboard", "download"), meta["via"])
+
+    page2.click('[data-testid="slide-item-2"]')
+    page2.wait_for_timeout(200)
+    page2.keyboard.press("Control+Shift+c")
+    page2.wait_for_timeout(1200)
+    last = page2.evaluate("FigDeck.lastSlideImage()")
+    assert_true(last is not None, "Ctrl+Shift+C copied the current slide too")
+    assert_eq(last["slideId"], slides(page2)[1]["id"], "second slide copied")
+    assert_eq(last["width"], 3200, "still high resolution")
+    page2.close()
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def pptx_merge_adds_slides_to_current_deck(page):
+    """'현재 덱에 슬라이드 추가' 모드로 다른 .pptx의 장을 현재 덱 끝에 병합한다."""
+    import make_external_pptx
+    path = os.path.join(OUT, "external-deck.pptx")
+    make_external_pptx.build(path)
+    before = doc(page)
+    assert_eq(len(before["slides"]), 3, "demo deck first")
+
+    # reference: the same file opened in replace mode (4:3 → 960px)
+    ref = page.context.new_page()
+    ref.goto(page.url)
+    ref.wait_for_selector("body[data-ready='1']")
+    ref.wait_for_timeout(250)
+    ref.set_input_files("[data-testid=file-open-pptx]", path)
+    ref.wait_for_function("() => FigDeck.getDoc().aspect === '4:3'", timeout=30000)
+    ref_doc = ref.evaluate("FigDeck.getDoc()")
+    ref.close()
+    assert_eq(ref_doc["slideW"], 960, "reference deck is 4:3")
+
+    page.click("[data-testid=btn-open-menu]")
+    page.wait_for_timeout(200)
+    assert_true(page.locator("#open-menu").is_visible(), "open mode menu visible")
+    assert_eq(page.locator("#open-menu [data-open-mode]").count(), 2, "replace + merge choices")
+
+    page.set_input_files("[data-testid=file-merge-pptx]", path)
+    page.wait_for_timeout(1800)
+    d = doc(page)
+    assert_eq(len(d["slides"]), 6, "3 slides merged into the deck")
+    assert_eq(d["slideW"], 1280, "current deck size kept")
+    assert_eq(d["aspect"], "16:9", "current deck aspect kept")
+    assert_eq([s["name"] for s in d["slides"][0:3]], [s["name"] for s in before["slides"]], "originals intact")
+    merged = d["slides"][3:6]
+    assert_eq([s["name"] for s in merged], [s["name"] for s in ref_doc["slides"]], "merged at the end")
+    ratio = 1280 / 960
+    a, b = merged[0]["elements"], ref_doc["slides"][0]["elements"]
+    assert_eq([e["type"] for e in a], [e["type"] for e in b], "same element types")
+    for src, got in zip(b, a):
+        assert_close(got["x"], src["x"] * ratio, 1.2, "merged x scaled")
+        assert_close(got["w"], src["w"] * ratio, 1.2, "merged width scaled")
+    assert_true(any("External" in (e.get("text") or "") for e in a), "merged text kept")
+    assert_true(any(s.get("notes") for s in merged), "merged notes kept")
+    assert_true("추가" in page.locator("#toast").inner_text(), page.locator("#toast").inner_text())
+    assert_eq(page.errors, [], "console errors")
+
+
 # ─────────────────────────── runner ───────────────────────────
 
 def main():

@@ -1098,17 +1098,29 @@
     return bytes.buffer;
   }
 
-  function applyDoc(doc) {
+  function applyDoc(doc, mode) {
+    if (mode === 'merge') {
+      var last = FD.model.doc.slides[FD.model.doc.slides.length - 1];
+      var made = FD.model.pasteSlides({
+        kind: 'slides', slideW: doc.slideW, slideH: doc.slideH,
+        components: doc.components || [], slides: doc.slides
+      }, last ? last.id : null);
+      FD.model.saveNow();
+      FD.view.render();
+      return { doc: FD.model.doc, added: made.length };
+    }
     FD.model.tx(function () {
       FD.model.doc = doc;
     });
     FD.state.currentSlideId = doc.slides[0].id;
     FD.state.selection = [];
+    FD.state.slideSelection = [];
     FD.state.cellSel = null;
+    if (!FD.model.doc.components) FD.model.doc.components = doc.components || [];
     FD.model.saveNow();
     FD.bus.emit('doc');
     FD.bus.emit('slide');
-    return doc;
+    return { doc: doc, added: doc.slides.length };
   }
 
   var importer = {
@@ -1125,7 +1137,9 @@
     readFileBuffer: readFileBuffer,
 
     /* open either a .pptx or a .figdeck.json file — what the toolbar / drop zone uses */
-    openFile: function (file) {
+    openFile: function (file, opts) {
+      opts = opts || {};
+      var mode = opts.mode === 'merge' ? 'merge' : 'replace';
       if (!file) return Promise.reject(new Error('파일이 없습니다'));
       var name = String(file.name || '').toLowerCase();
       if (/\.json$/.test(name)) {
@@ -1138,9 +1152,13 @@
         return Promise.reject(new Error('.pptx 또는 .json 파일을 선택하세요'));
       }
       return this.importFile(file).then(function (res) {
-        applyDoc(res.doc);
-        FD.toast(file.name + ' · ' + statsLine(res.stats));
-        return { kind: 'pptx', doc: res.doc, stats: res.stats };
+        var applied = applyDoc(res.doc, mode);
+        if (mode === 'merge') {
+          FD.toast(file.name + ' · ' + applied.added + '장을 현재 덱에 추가했어요');
+        } else {
+          FD.toast(file.name + ' · ' + statsLine(res.stats));
+        }
+        return { kind: 'pptx', mode: mode, doc: res.doc, stats: res.stats, added: applied.added };
       });
     },
 

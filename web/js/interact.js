@@ -165,6 +165,8 @@
   function onPointerDown(e) {
     if (e.button === 2) return;
     var t = e.target;
+    /* grid view: Shift/Ctrl(+Cmd) clicks pick slides, not canvas elements */
+    if (t.closest && t.closest('.slide-cell') && (e.shiftKey || e.ctrlKey || e.metaKey)) return;
     /* overlay chrome inside the viewport (zoom bar, notes, popovers) is not canvas */
     if (t.closest && t.closest('.zoom-bar, .notes-bar, .view-hint, .popover, .modal')) return;
     var mhandle = t.closest ? t.closest('.mhandle') : null;
@@ -384,7 +386,7 @@
     drag = {
       type: 'resize', handle: handle, el: loc.el, slideId: loc.slide.id,
       start: { x: loc.el.x, y: loc.el.y, w: loc.el.w, h: loc.el.h },
-      childStart: loc.el.type === 'group' ? JSON.stringify(loc.el.children || []) : null,
+      childStart: FD.isContainer(loc.el) ? JSON.stringify(loc.el.children || []) : null,
       startClient: { x: e.clientX, y: e.clientY }
     };
     document.getElementById('viewport').setPointerCapture(e.pointerId);
@@ -420,7 +422,7 @@
     d.el.h = Math.max(2, FD.round(d.el.h, 1));
     drawGuides(d.slideId, rs.guides);
 
-    if (d.el.type === 'group' && d.childStart) {
+    if (FD.isContainer(d.el) && d.childStart) {
       d.el.children = JSON.parse(d.childStart);
       scaleGroupChildren(d.el, d.el.w / Math.max(1, s.w), d.el.h / Math.max(1, s.h));
       FD.view.render();
@@ -443,7 +445,7 @@
       els: els.map(function (el) {
         return {
           el: el, x: el.x, y: el.y, w: el.w, h: el.h, fontSize: el.fontSize,
-          childStart: el.type === 'group' ? JSON.stringify(el.children || []) : null
+          childStart: FD.isContainer(el) ? JSON.stringify(el.children || []) : null
         };
       })
     };
@@ -472,7 +474,7 @@
       el.w = Math.max(2, FD.round(item.w * sx, 1));
       el.h = Math.max(2, FD.round(item.h * sy, 1));
       if (item.fontSize) el.fontSize = Math.max(4, FD.round(item.fontSize * Math.min(sx, sy), 1));
-      if (el.type === 'group' && item.childStart) {
+      if (FD.isContainer(el) && item.childStart) {
         el.children = JSON.parse(item.childStart);
         scaleGroupChildren(el, sx, sy);
         var node = document.querySelector('.el[data-el="' + el.id + '"]');
@@ -568,16 +570,18 @@
 
     var shape = (tool === 'triangle' || tool === 'diamond' || tool === 'star') ? tool : 'rect';
     var type = (tool === 'triangle' || tool === 'diamond' || tool === 'star') ? 'rect' : tool;
-    var el = FD.newElement(type, {
+    var makePatch = {
       x: p.x, y: p.y, w: 1, h: 1,
       shape: shape,
-      fill: tool === 'text' ? null : (tool === 'line' ? null : '#6E5BFF'),
+      fill: tool === 'text' ? null : (tool === 'line' ? null : (tool === 'frame' ? '#FFFFFF' : '#6E5BFF')),
       stroke: tool === 'line' ? '#101828' : null,
       strokeWidth: tool === 'line' ? 3 : 0,
       arrow: tool === 'line',
       text: '',
       fontSize: 32
-    });
+    };
+    if (tool === 'frame') makePatch.clipContent = false;
+    var el = FD.newElement(type, makePatch);
 
     FD.model.capture();
     var slide = FD.model.slide(slideId);
@@ -676,9 +680,12 @@
       var el = d.el;
       if (!d.moved) {
         /* simple click: give a sensible default box */
-        var def = d.tool === 'text' ? { w: 460, h: 64 } : (d.tool === 'line' ? { w: 320, h: 2 } : { w: 260, h: 180 });
+        var def = d.tool === 'text' ? { w: 460, h: 64 }
+          : (d.tool === 'line' ? { w: 320, h: 2 }
+            : (d.tool === 'frame' ? { w: 480, h: 320 } : { w: 260, h: 180 }));
         el.w = def.w; el.h = def.h;
-        if (d.tool === 'rect' || d.tool === 'ellipse' || d.tool === 'triangle' || d.tool === 'diamond' || d.tool === 'star') {
+        if (d.tool === 'rect' || d.tool === 'ellipse' || d.tool === 'triangle' ||
+            d.tool === 'diamond' || d.tool === 'star' || d.tool === 'frame') {
           el.x = FD.round(FD.clamp(el.x, 0, doc().slideW - def.w), 1);
           el.y = FD.round(FD.clamp(el.y, 0, doc().slideH - def.h), 1);
         }

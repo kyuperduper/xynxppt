@@ -206,6 +206,83 @@ def main():
         print("11-pptx-import.png")
         page2.context.close()
 
+        # ── 12~13 — 2차 확장 (우클릭 메뉴 · 프레임 · 컴포넌트) ──
+        page3 = browser.new_context(viewport={"width": 1600, "height": 1000},
+                                    device_scale_factor=2).new_page()
+        page3.goto(f"http://127.0.0.1:{PORT}/index.html")
+        page3.wait_for_selector("body[data-ready='1']")
+        page3.wait_for_timeout(500)
+
+        # 12 — element right-click menu on the feature slide
+        page3.click('[data-testid="slide-item-2"]')
+        page3.wait_for_timeout(400)
+        head = page3.evaluate("""() => {
+            const s = FigDeck.getDoc().slides[1];
+            return s.elements.find(e => e.name === 'heading').id;
+        }""")
+        b = page3.locator(f'.el[data-el="{head}"]:visible').first.bounding_box()
+        page3.mouse.click(b["x"] + 90, b["y"] + b["height"] / 2, button="right")
+        page3.wait_for_timeout(400)
+        page3.screenshot(path=os.path.join(SHOTS, "12-context-menu.png"))
+        print("12-context-menu.png")
+        page3.keyboard.press("Escape")
+        page3.wait_for_timeout(200)
+
+        # 13 — a card wrapped in a frame, registered as a component, two synced instances
+        demo = {
+            "app": "figdeck", "version": 2, "title": "Component demo", "aspect": "16:9",
+            "slideW": 1280, "slideH": 720,
+            "slides": [{
+                "name": "컴포넌트", "background": "#E9EDF5",
+                "elements": [
+                    {"type": "text", "name": "heading", "x": 80, "y": 56, "w": 900, "h": 56,
+                     "text": "컴포넌트 하나로 카드 여러 장", "fontSize": 40, "fontWeight": 700, "color": "#101828"},
+                    {"type": "text", "name": "lead", "x": 80, "y": 120, "w": 820, "h": 30,
+                     "text": "마스터를 고치면 연결된 인스턴스가 즉시 따라옵니다",
+                     "fontSize": 18, "color": "#5B6478"},
+                    {"type": "rect", "name": "card bg", "x": 0, "y": 0, "w": 340, "h": 230,
+                     "radius": 20, "fill": "#FFFFFF", "stroke": "#DCE2EE", "strokeWidth": 1,
+                     "shadow": {"on": True, "color": "#1B2540", "opacity": 0.18, "blur": 24, "dx": 0, "dy": 10}},
+                    {"type": "rect", "name": "accent", "x": 28, "y": 28, "w": 48, "h": 48,
+                     "radius": 14, "fill": "#6E5BFF"},
+                    {"type": "text", "name": "card title", "x": 28, "y": 96, "w": 284, "h": 36,
+                     "text": "Feature card", "fontSize": 24, "fontWeight": 700, "color": "#101828"},
+                    {"type": "text", "name": "card body", "x": 28, "y": 138, "w": 284, "h": 66,
+                     "text": "마스터를 수정하면\n연결된 인스턴스가 함께 바뀝니다",
+                     "fontSize": 14, "color": "#4A5468", "lineHeight": 1.5}
+                ]
+            }]
+        }
+        page3.evaluate("t => FigDeck.loadJsonText(t)", json.dumps(demo))
+        page3.wait_for_timeout(500)
+        ids = page3.evaluate("() => FigDeck.getDoc().slides[0].elements.slice(2).map(e => e.id)")
+        page3.evaluate("ids => FigDeck.select(ids)", ids)
+        page3.wait_for_timeout(200)
+        page3.keyboard.press("Control+Alt+g")
+        page3.wait_for_timeout(400)
+        fid = page3.evaluate("() => FigDeck.getState().selection[0]")
+        page3.evaluate("""() => { const f = FD.model.selectedEl(); f.x = 80; f.y = 260; f.name = 'Feature card'; }""")
+        page3.keyboard.press("Control+Alt+k")
+        page3.wait_for_timeout(500)
+        comp_id = page3.evaluate("() => FigDeck.getDoc().components[0].id")
+        page3.evaluate("""(comp) => {
+            for (const x of [470, 860]) {
+                const inst = FD.components.addInstance(comp);
+                inst.x = x; inst.y = 260; inst.w = 340; inst.h = 230;
+            }
+            FD.model.tx(() => {});
+            FD.model.select([FD.model.doc.components[0].masterId]);
+            FD.view.render();
+        }""", comp_id)
+        page3.wait_for_timeout(3600)          # let the toast fade
+        page3.evaluate("id => FigDeck.select([id])", fid)
+        page3.wait_for_timeout(300)
+        page3.evaluate("FigDeck.fit()")
+        page3.wait_for_timeout(300)
+        page3.screenshot(path=os.path.join(SHOTS, "13-components-frame.png"))
+        print("13-components-frame.png")
+        page3.context.close()
+
         browser.close()
     httpd.shutdown()
 

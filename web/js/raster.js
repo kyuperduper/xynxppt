@@ -205,7 +205,7 @@
     ox = ox || 0; oy = oy || 0;
     var x = el.x + ox, y = el.y + oy;
 
-    if (el.type === 'group') {
+    if (FD.isContainer(el)) {
       ctx.save();
       if (el.rotation) {
         var gcx = x + el.w / 2, gcy = y + el.h / 2;
@@ -213,7 +213,32 @@
         ctx.rotate(el.rotation * Math.PI / 180);
         ctx.translate(-gcx, -gcy);
       }
+      if (el.opacity != null && el.opacity !== 1) ctx.globalAlpha = el.opacity;
+      var vis = el.type === 'instance' ? el.self : (el.type === 'frame' ? el : null);
+      var radius = (vis && vis.radius) || 0;
+      if (vis && (vis.fill || vis.fillType === 'gradient' || (vis.stroke && vis.strokeWidth > 0))) {
+        applyShadow(ctx, vis);
+        roundRectPath(ctx, x, y, el.w, el.h, radius);
+        ctx.fillStyle = vis.fillType === 'gradient'
+          ? gradientFor(ctx, vis, x, y, el.w, el.h)
+          : (FD.normHex(vis.fill) || 'rgba(0,0,0,0)');
+        if (vis.fillType === 'gradient' || vis.fill) ctx.fill();
+        clearShadow(ctx);
+        if (vis.stroke && vis.strokeWidth > 0) {
+          ctx.strokeStyle = FD.normHex(vis.stroke);
+          ctx.lineWidth = vis.strokeWidth;
+          ctx.stroke();
+        }
+      }
+      var clipOn = el.type === 'frame' ? el.clipContent !== false
+        : (el.type === 'instance' ? !!(el.self && el.self.clipContent) : false);
+      if (clipOn) {
+        ctx.save();
+        roundRectPath(ctx, x, y, el.w, el.h, radius);
+        ctx.clip();
+      }
       (el.children || []).forEach(function (child) { drawElement(ctx, child, theme, images, x, y); });
+      if (clipOn) ctx.restore();
       ctx.restore();
       return;
     }
