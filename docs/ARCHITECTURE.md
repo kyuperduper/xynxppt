@@ -19,8 +19,9 @@ index.html
   ├─ js/raster.js               슬라이드 → canvas(PNG) / JPEG 페이지 PDF 직접 생성
   ├─ js/exporter.js             PptxGenJS 매핑 + OOXML 후처리(그룹·그라데이션) + JSON
   ├─ js/importer.js             .pptx(OOXML) → 문서 모델 (JSZip + DOMParser, 레이아웃 좌표 상속)
-  ├─ js/gdrive.js               Google Identity Services + Drive v3 백업/복원 + 모달
-  └─ js/app.js                  툴바·단축키·발표 모드·레이아웃 메뉴·붙여넣기·드래그&드롭·window.FigDeck API
+  ├─ js/gdrive.js               Google Identity Services + Drive v3 백업/복원, Google Slides 양방향 연동 + 모달
+  ├─ js/local.js               로컬 브리지(localhost:4790) — .pptx를 POST /open-pptx로 보내 PowerPoint에서 열기
+  └─ js/app.js                  툴바·단축키·발표 모드·레이아웃 메뉴·붙여넣기·드래그&드롭·launchQueue·window.FigDeck API
 ```
 
 `local/`은 같은 JSON 스키마를 쓰는 Python 도구 모음입니다(에디터와 분리 실행).
@@ -29,10 +30,10 @@ index.html
 local/
   ├─ deck.py        .figdeck.json 모델 + 네이티브 .pptx export/import (python-pptx)
   ├─ mcp_server.py  MCP stdio 서버 (JSON-RPC 2.0, 도구 12종)
-  └─ server.py      MCP HTTP 서버 (POST /mcp, 기본 4790)
+  └─ server.py      MCP HTTP 서버 (POST /mcp) + 로컬 PowerPoint 브리지 (POST /open-pptx, 기본 4790)
 ```
 
-`manifest.webmanifest` + `sw.js` + `icons/`로 PWA(설치·오프라인 앱 셸)를 제공합니다.
+`manifest.webmanifest` + `sw.js` + `icons/`로 PWA(설치·오프라인 앱 셸, `.pptx`/`.figdeck.json` 파일 연결)를 제공합니다.
 
 ## 2. 데이터 모델
 
@@ -178,37 +179,69 @@ FD.bus   = 미니 이벤트 버스
 ## 9. PWA (`manifest.webmanifest`, `sw.js`)
 
 - manifest: `display: standalone`, 192/512/maskable 아이콘, `start_url ./index.html`, scope `./`.
-- 서비스 워커: 설치 시 앱 셸(HTML/CSS/11개 JS/`pptxgen.bundle.js`/아이콘)을 `caches`에 프리캐시,
+- **`file_handlers`** — `application/vnd.openxmlformats-officedocument.presentationml.presentation`(`.pptx`)와
+  `application/json`(`.json`, `.figdeck.json`)를 `./index.html`로 연결합니다. 설치된 PWA에서 `.pptx`를 열면
+  앱이 뜨고 `app.js`의 `launchQueue.setConsumer()`가 넘어온 `File`을 `importer.openFile()`로 바로 엽니다.
+- 서비스 워커: 설치 시 앱 셸(HTML/CSS/12개 JS/`pptxgen.bundle.js`/아이콘)을 `caches`에 프리캐시,
   `activate`에서 구버전 캐시 삭제, `fetch`는 same-origin GET만 캐시 우선 + 백그라운드 갱신.
-  Drive·GIS 등 외부 도메인 요청은 그대로 네트워크로 보냅니다.
+  Drive·GIS·로컬 브리지 등 외부 도메인 요청은 그대로 네트워크로 보냅니다.
 - `file://`에서는 등록을 건너뜁니다(로컬 파일로 열 때 콘솔 에러 방지).
 
-## 10. Google Drive (`gdrive.js`)
+## 10. Google Drive · Google Slides (`gdrive.js`)
 
 - **인증**: Google Identity Services `initTokenClient({client_id, scope:'drive.file'})` → `requestAccessToken()`.
   GIS 스크립트는 첫 "연결" 클릭에서 지연 로드합니다(앱 부팅 시 네트워크 요청 없음).
-  토큰은 만료 시각과 함께 IndexedDB 설정에 저장해 새로고침 후에도 재사용합니다.
+  토큰은 만료 시각·승인 범위와 함께 IndexedDB 설정에 저장해 새로고침 후에도 재사용합니다.
+  모달의 “Drive 전체 Slides 보기”를 체크하고 연결하면 `drive.file`에 `drive.readonly`를 더해 요청합니다
+  (drive.file은 앱이 만든 파일만 보이므로, Drive 전체 프레젠테이션 목록에는 읽기 전용 범위가 필요).
 - **폴더**: `files?q=name='XynxPPT Backups' and mimeType='application/vnd.google-apps.folder'` 조회 후 없으면 POST 생성.
+  Slides 변환 파일은 `XynxPPT Slides` 폴더를 따로 씁니다.
 - **백업**: 같은 이름 파일이 있으면 `PATCH /upload/drive/v3/files/{id}?uploadType=media`,
   없으면 `multipart/related` POST로 `parents:[folderId]`와 함께 업로드. `.json`은 항상, `.pptx`는 체크 시.
 - **복원**: 목록(`'<folderId>' in parents`) → `files/{id}?alt=media` 텍스트를 `loadJsonText()`로 로드.
-- **E2E**: GIS 스크립트와 `www.googleapis.com`을 `page.route`로 모킹해 폴더 생성 → 업로드 → 목록 → 복원 전 과정을 검증합니다.
+- **Slides로 내보내기**: `FD.exporter.buildBlob()`의 `.pptx`를 `multipart/related`로
+  `POST /upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink`에 올리되,
+  메타데이터 `mimeType: 'application/vnd.google-apps.presentation'`으로 **변환 업로드**합니다.
+  응답의 `webViewLink`는 모달의 “Google Slides에서 열기 ↗” 링크(새 탭)가 됩니다.
+- **Slides 불러오기**: `q=mimeType='application/vnd.google-apps.presentation' and trashed=false` 목록 →
+  선택 시 `files/{id}/export?mimeType=application/vnd.openxmlformats-officedocument.presentationml.presentation`을
+  `arrayBuffer()`로 받아 `FD.importer.importArrayBuffer()` → `applyDoc(doc, mode)`.
+  모드 `replace`는 덮어쓰기, `merge`는 현재 덱 끝에 슬라이드·노트·컴포넌트까지 이어 붙입니다.
+- **E2E**: GIS 스크립트와 `www.googleapis.com`을 `page.route`로 모킹해 폴더 생성 → 업로드 → 목록 → 복원,
+  Slides 변환 업로드(메타데이터 `mimeType`·`parents`·`webViewLink`)와 export 다운로드 → 새로 열기/병합을 검증합니다.
 
-## 11. 테스트 전략
+## 11. 로컬 PowerPoint 브리지 (`local/server.py` + `js/local.js`)
 
-- `tests/test_e2e.py` — 실제 크로미움에서 UI를 조작하고 DOM과 `window.FigDeck` 모델을 함께 검증. **46 케이스**.
+- 브리지는 MCP HTTP 서버와 같은 프로세스입니다(`python3 local/server.py`, 기본 `127.0.0.1:4790`).
+- **`POST /open-pptx`** — 본문은 ① JSON `{name, data:<base64>, dryRun?}` 또는 ② raw `.pptx` 바이트 +
+  `X-Filename` 헤더. 최대 64MB. `PK` 시그니처를 확인해 `.pptx(zip)`가 아니면 400을 돌려줍니다.
+- **파일명** — `safe_pptx_name()`이 경로 구분자·제어문자·금지 문자를 걷어내고 `.pptx`를 강제합니다
+  (`../../etc/x.pptx` → `x.pptx`). 저장 위치는 `--open-dir`(기본 `<root>/opened`)이고 같은 이름은 덮어씁니다.
+- **실행** — `Darwin: open`, `Windows: os.startfile`, `Linux: xdg-open`. 실행 결과는 `launch:{launched, method|reason}`로
+  돌려주고, `XYNXPPT_NO_LAUNCH=1` 또는 `--no-launch`, 요청의 `dryRun:true`면 저장만 합니다(테스트·헤드리스).
+- **웹 UI** — 내보내기 메뉴의 “PowerPoint 앱으로 열기 (로컬)”이 `js/local.js`로 현재 덱을 `.pptx`로 만들어 POST합니다.
+  먼저 `GET /health`로 연결을 확인하고, 미연결이면 실행 명령(`python3 local/server.py`)을 안내하는 모달을 띄웁니다.
+- **테스트** — `tests/test_mcp.py`가 실제 HTTP로 저장·파일명 정리·dry_run·오류 응답을, `tests/test_e2e.py`가
+  실제 브리지 프로세스를 띄워 메뉴 클릭 → 저장된 `.pptx`(zip) 확인 → 미연결 안내 모달까지 검증합니다.
+
+## 12. 테스트 전략
+
+- `tests/test_e2e.py` — 실제 크로미움에서 UI를 조작하고 DOM과 `window.FigDeck` 모델을 함께 검증. **71 케이스**.
   기존 27(포커스/그리드·이동·인스펙터·Undo·스냅·발표·JSON·자동저장·다운로드) +
   1차 확장 19(다각형, 그라데이션/섀도, 그룹/그룹해제/그룹 슬라이드 이동, 다중선택 리사이즈, 표 편집·행열, 차트 타입·데이터,
   노트·전환, 레이아웃 프리셋, PNG, PDF, 클립보드 붙여넣기, SVG 삽입, 자간·글머리·도형 텍스트,
-  PWA manifest/SW 캐시, IndexedDB 마이그레이션, 6MB 문서, Drive 백업/복원, client id 유지).
+  PWA manifest/SW 캐시, IndexedDB 마이그레이션, 6MB 문서, Drive 백업/복원, client id 유지) +
+  3차 확장(우클릭 메뉴·프레임·컴포넌트·슬라이드 다중 복붙·이미지 복사·병합) +
+  4차 확장 4(Google Slides 변환 업로드+export 다운로드, drive.readonly 범위 전환,
+  로컬 브리지 실제 HTTP 저장, manifest `file_handlers` + launchQueue 파일 열기).
 - `tests/test_export.py` — 결정적 문서(기본 + 1차 패리티)를 만들어 툴바로 내보내고
   `zipfile` + `ElementTree`(OOXML)와 `python-pptx`로 두 번 확인.
   표/차트/그룹/노트/그라데이션/글머리/자간/섀도를 개별 검증.
 - `tests/verify_pptx.py` — 범용 구조 검사기(`--tables --charts --groups --gradients --notes`).
 - `tests/run_all.sh` — 이 환경의 브라우저 경로를 잡고 전체 스위트 실행.
-- 자동화를 위해 `window.FigDeck`(`getDoc`, `storeInfo`, `group/ungroup`, `gdrive.*` 등)을 노출합니다.
+- 자동화를 위해 `window.FigDeck`(`getDoc`, `storeInfo`, `group/ungroup`, `gdrive.*`, `localBridge.*`, `launch.*` 등)을 노출합니다.
 
-## 12. 성능·한계
+## 13. 성능·한계
 
 - 렌더는 전체 재구성이지만 슬라이드 수십 장 규모에서 충분합니다(드래그 중 재구성 없음).
 - 텍스트는 브라우저 폰트로 렌더되고 PPTX에는 폰트 이름만 기록됩니다 → 대상 PC에 폰트가 없으면 대체됩니다.

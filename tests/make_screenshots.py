@@ -1,9 +1,11 @@
 """Capture the marketing screenshots from the real app."""
 import functools
 import http.server
+import json
 import os
 import socketserver
 import threading
+from urllib.parse import urlparse, parse_qs
 
 from playwright.sync_api import sync_playwright
 
@@ -11,6 +13,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "web")
 SHOTS = os.path.join(ROOT, "screenshots")
 PORT = 8792
+
+GIS_STUB = """
+window.google = { accounts: { oauth2: { initTokenClient: function (cfg) {
+  return { requestAccessToken: function () {
+    setTimeout(function () {
+      cfg.callback({ access_token: 'ya29.demo-token', expires_in: 3600, scope: cfg.scope });
+    }, 5);
+  } };
+} } } };
+"""
 
 
 class Srv(socketserver.TCPServer):
@@ -282,6 +294,65 @@ def main():
         page3.screenshot(path=os.path.join(SHOTS, "13-components-frame.png"))
         print("13-components-frame.png")
         page3.context.close()
+
+        # 14 — Google Slides 왕복 연동 (Drive API는 모킹)
+        slides_state = {"rows": [
+            {"id": "s1", "name": "2026 제품 로드맵", "modifiedTime": "2026-11-30T09:12:00.000Z",
+             "webViewLink": "https://docs.google.com/presentation/d/s1/edit"},
+            {"id": "s2", "name": "Q4 실적 보고 (팀 공유)", "modifiedTime": "2026-11-27T18:40:00.000Z",
+             "webViewLink": "https://docs.google.com/presentation/d/s2/edit"},
+            {"id": "s3", "name": "브랜드 가이드 v3", "modifiedTime": "2026-11-21T11:05:00.000Z",
+             "webViewLink": "https://docs.google.com/presentation/d/s3/edit"},
+        ]}
+
+        def slides_route(route):
+            url = route.request.url
+            method = route.request.method
+            if "accounts.google.com" in url:
+                return route.fulfill(status=200, content_type="application/javascript", body=GIS_STUB)
+            u = urlparse(url)
+            q = parse_qs(u.query)
+            if u.path == "/drive/v3/files" and method == "GET":
+                if "presentation" in q.get("q", [""])[0]:
+                    return route.fulfill(status=200, content_type="application/json",
+                                         body=json.dumps({"files": slides_state["rows"]}))
+                return route.fulfill(status=200, content_type="application/json", body='{"files": []}')
+            if u.path == "/drive/v3/files" and method == "POST":
+                return route.fulfill(status=200, content_type="application/json", body='{"id": "folder-slides"}')
+            if u.path.startswith("/upload/drive/v3/files"):
+                return route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                    "id": "s1", "name": "2026 제품 로드맵",
+                    "webViewLink": "https://docs.google.com/presentation/d/s1/edit"}))
+            return route.fulfill(status=404, body="{}")
+
+        page4 = browser.new_context(viewport={"width": 1600, "height": 1000},
+                                    device_scale_factor=2).new_page()
+        page4.route("https://accounts.google.com/**", slides_route)
+        page4.route("https://www.googleapis.com/**", slides_route)
+        page4.goto(f"http://127.0.0.1:{PORT}/index.html")
+        page4.wait_for_selector("body[data-ready='1']")
+        page4.wait_for_timeout(500)
+        page4.fill("#doc-title", "2026 제품 로드맵")
+        page4.press("#doc-title", "Tab")
+        page4.evaluate("FigDeck.gdrive.setClientId('482913-demo.apps.googleusercontent.com')")
+        page4.wait_for_timeout(300)
+        page4.click("[data-testid=btn-drive]")
+        page4.wait_for_timeout(400)
+        page4.click("[data-testid=drive-connect]")
+        page4.wait_for_function("() => FigDeck.gdrive.status().connected", timeout=10000)
+        page4.wait_for_function("() => document.querySelectorAll('#drive-slides-list .drive-row').length >= 3",
+                                timeout=15000)
+        page4.click("[data-testid=drive-slides-export]")
+        page4.wait_for_function("() => FigDeck.gdrive.lastExport() !== null", timeout=30000)
+        page4.wait_for_timeout(3400)          # let the toast fade
+        page4.evaluate("""() => {
+            const card = document.querySelector('#drive-modal .modal-card');
+            card.scrollTop = card.scrollHeight;
+        }""")
+        page4.wait_for_timeout(400)
+        page4.screenshot(path=os.path.join(SHOTS, "14-google-slides-sync.png"))
+        print("14-google-slides-sync.png")
+        page4.context.close()
 
         browser.close()
     httpd.shutdown()

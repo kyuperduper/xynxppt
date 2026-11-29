@@ -143,11 +143,15 @@
           var kind = b.dataset.export;
           if (kind === 'json') { FD.exporter.exportJson(); return; }
           b.disabled = true;
-          var job = kind === 'pdf' ? FD.exporter.exportPdf() :
-            FD.exporter.exportPng(kind === 'png-all' ? 'all' : 'current');
+          var job;
+          if (kind === 'open-local') job = FD.localBridge.openFromMenu();
+          else if (kind === 'pdf') job = FD.exporter.exportPdf();
+          else job = FD.exporter.exportPng(kind === 'png-all' ? 'all' : 'current');
           Promise.resolve(job).catch(function (e) {
-            console.error(e);
-            FD.toast('내보내기 실패: ' + (e && e.message ? e.message : e), true);
+            if (kind !== 'open-local') {           /* 로컬 브리지 미연결은 안내 모달로 처리 */
+              console.error(e);
+              FD.toast('내보내기 실패: ' + (e && e.message ? e.message : e), true);
+            }
           }).then(function () { b.disabled = false; });
         });
       });
@@ -581,6 +585,33 @@
     }
   }
 
+  /* ───────────── PWA file_handlers (OS에서 .pptx/.json 연결로 실행) ───────────── */
+  var launch = { supported: false, last: null, deliver: null };
+
+  function handleLaunchFiles(files) {
+    files = files || [];
+    launch.last = {
+      count: files.length,
+      names: Array.prototype.map.call(files, function (f) { return (f && f.name) || ''; })
+    };
+    if (!files.length) return;
+    /* OS 연결로 넘어온 첫 파일만 연다 — 두 번째부터는 같은 창에서 파일 선택 */
+    var file = files[0];
+    importFile(file).then(function (res) {
+      if (res) FD.toast((file.name || '연결된 파일') + ' · ' + FD.importer.statsLine(res.stats || {}));
+    });
+  }
+
+  function bindLaunchQueue() {
+    var lq = window.launchQueue;
+    launch.deliver = handleLaunchFiles;
+    if (!lq || typeof lq.setConsumer !== 'function') return;
+    launch.supported = true;
+    lq.setConsumer(function (params) {
+      handleLaunchFiles((params && params.files) || []);
+    });
+  }
+
   /* ───────────── boot ───────────── */
   function boot() {
     FD.store.open().then(function () {
@@ -589,6 +620,7 @@
       FD.inspector.init();
       FD.interact.init();
       FD.gdrive.init();
+      FD.localBridge.init();
       FD.components.init();
       bindLeftPanel();
       bindLayoutMenu();
@@ -598,6 +630,7 @@
       bindPresent();
       bindPaste();
       bindDrop();
+      bindLaunchQueue();
 
       FD.view.zoom = FD.view.fitZoom();
       FD.view.render();
@@ -621,7 +654,7 @@
 
       /* expose a small API for automation / tests */
       window.FigDeck = {
-        version: '2.2.0',
+        version: '2.3.0',
         getDoc: function () { return FD.clone(FD.model.doc); },
         getState: function () {
           return {
@@ -751,7 +784,34 @@
           connect: function () { return FD.gdrive.connect(); },
           backup: function (opts) { return FD.gdrive.backup(opts); },
           list: function () { return FD.gdrive.list(); },
-          restore: function (id) { return FD.gdrive.restore(id); }
+          restore: function (id) { return FD.gdrive.restore(id); },
+          exportToSlides: function () { return FD.gdrive.exportToSlides(); },
+          listSlides: function () { return FD.gdrive.listSlides(); },
+          importSlide: function (id, opts) { return FD.gdrive.importSlide(id, opts); },
+          refreshSlides: function () { return FD.gdrive.refreshSlides(); },
+          lastExport: function () { return FD.gdrive.lastExport ? FD.clone(FD.gdrive.lastExport) : null; },
+          scope: function () { return FD.gdrive.tokenScope || ''; },
+          allSlidesScope: function () { return FD.gdrive.hasAllSlidesScope(); }
+        },
+        localBridge: {
+          base: function () { return FD.localBridge.base; },
+          setBase: function (b) { return FD.localBridge.setBase(b); },
+          probe: function () { return FD.localBridge.probe(); },
+          status: function () {
+            return { base: FD.localBridge.base, connected: FD.localBridge.isConnected(),
+                     info: FD.localBridge.status ? FD.clone(FD.localBridge.status) : null,
+                     busy: FD.localBridge.busy, error: FD.localBridge.lastError };
+          },
+          open: function () { return FD.localBridge.openPptx(); },
+          openFromMenu: function () { return FD.localBridge.openFromMenu(); },
+          openHelp: function () { FD.localBridge.openHelp(); },
+          closeHelp: function () { FD.localBridge.closeHelp(); },
+          lastResult: function () { return FD.localBridge.lastResult ? FD.clone(FD.localBridge.lastResult) : null; }
+        },
+        launch: {
+          supported: function () { return launch.supported; },
+          last: function () { return launch.last ? FD.clone(launch.last) : null; },
+          deliver: function (files) { if (launch.deliver) launch.deliver(files); }
         },
         present: { open: openPresent, close: closePresent, isOpen: function () { return present.open; } }
       };

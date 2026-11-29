@@ -73,6 +73,20 @@ AI 도구가 덱을 만들고 `.pptx`까지 내보낼 수 있습니다. 브라�
 - **PWA** — `manifest.webmanifest` + 서비스 워커. 앱 셸과 PptxGenJS 번들을 캐시해 **오프라인 실행**.
 - **Google Drive 백업/복원** — GIS(Google Identity Services) + Drive API v3 `drive.file` 스코프.
   `XynxPPT Backups` 폴더에 `.json`(+옵션 `.pptx`)을 올리고 목록에서 복원.
+- **Google Slides 양방향 연동** — 툴바 Drive 모달에서
+  **Google Slides로 내보내기**: 현재 덱을 `.pptx`로 만들어 Drive에 **Google 프레젠테이션으로 변환 업로드**하고
+  응답의 `webViewLink`로 **“Google Slides에서 열기 ↗”** 링크를 줍니다(`XynxPPT Slides` 폴더).
+  **Google Slides 불러오기**: Drive의 프레젠테이션 목록에서 골라 `export?mimeType=…presentationml.presentation`으로
+  `.pptx`를 받아 캔버스로 복원 — **새로 열기** 또는 **현재 덱에 병합**.
+  `drive.file`은 앱이 만든 파일만 보이므로, Drive 전체 Slides를 보려면 모달의 **“Drive 전체 Slides 보기”**를 켜고
+  다시 연결합니다(그때 `drive.readonly` 읽기 전용이 함께 승인됩니다 — 범위 안내는 모달에 표시).
+- **PowerPoint 앱으로 바로 열기 (로컬)** — 내보내기 메뉴의 **“PowerPoint 앱으로 열기 (로컬)”**.
+  같은 컴퓨터에서 `python3 local/server.py`(기본 `localhost:4790`)를 켜 두면 덱을 `.pptx`로 만들어
+  `POST /open-pptx`로 보내고, 로컬 폴더(`local/opened`, `--open-dir`로 변경)에 저장한 뒤 OS 기본 앱
+  (macOS `open` / Windows `os.startfile` / Linux `xdg-open`)으로 PowerPoint를 실행합니다.
+  브리지가 없으면 실행 명령을 안내하는 모달이 뜹니다(테스트·헤드리스는 `XYNXPPT_NO_LAUNCH=1`로 저장만).
+- **파일 연결(PWA `file_handlers`)** — 설치한 앱에서 `.pptx`·`.json`·`.figdeck.json`을 더블클릭하면
+  `launchQueue`로 그 파일을 받아 바로 엽니다.
 - **내보내기** — `.pptx`(네이티브 객체), **PNG**(현재 슬라이드 2배 해상도 / 전체 zip), **PDF**(전체 슬라이드, 16:9·4:3 페이지),
   `.json`(원본). 모두 브라우저에서 생성됩니다.
 
@@ -83,6 +97,10 @@ AI 도구가 덱을 만들고 `.pptx`까지 내보낼 수 있습니다. 브라�
 | 그룹 + 발표자 노트 | Google Drive 백업 |
 |---|---|
 | ![그룹·노트](screenshots/08-group-notes.png) | ![드라이브](screenshots/09-drive.png) |
+
+![Google Slides 양방향 연동](screenshots/14-google-slides-sync.png)
+
+_덱을 Google Slides로 변환해 올리고(링크로 바로 열기), Drive의 프레젠테이션을 `.pptx`로 받아 새로 열거나 지금 덱에 병합합니다._
 
 ![.pptx 불러오기](screenshots/11-pptx-import.png)
 
@@ -123,6 +141,16 @@ python3 local/mcp_server.py --root ./decks --deck deck.figdeck.json
 # 2) HTTP (POST /mcp, 기본 포트 4790)
 python3 local/server.py --port 4790 --root ./decks
 curl -s localhost:4790/health | python3 -m json.tool
+```
+
+같은 서버가 **로컬 PowerPoint 브리지**도 합니다 — 웹 에디터의 “PowerPoint 앱으로 열기 (로컬)”이
+`POST /open-pptx`로 `.pptx`를 보내면 `local/opened`(또는 `--open-dir`)에 저장하고 OS 기본 앱으로 엽니다.
+
+```bash
+python3 local/server.py --open-dir ~/Downloads     # 저장 위치 지정
+XYNXPPT_NO_LAUNCH=1 python3 local/server.py       # 저장만 (헤드리스·테스트)
+curl -s -X POST localhost:4790/open-pptx \
+  -H 'Content-Type: application/octet-stream' --data-binary @deck.pptx
 ```
 
 **Claude Code 등록**
@@ -211,7 +239,7 @@ MCP가 만든 덱 파일은 웹 에디터의 **JSON 불러오기**로도 바로 
 ## 검증
 
 ```bash
-./tests/run_all.sh            # E2E 67 + 내보내기 검증 + MCP 테스트 전부
+./tests/run_all.sh            # E2E 71 + 내보내기 검증 + MCP·브리지 테스트 전부
 python3 tests/test_e2e.py     # E2E만 (67 케이스, 그중 .pptx Import·병합 7 + 우클릭·프레임·컴포넌트 10)
 python3 tests/test_export.py  # 다운로드 → OOXML/python-pptx 내부 검증
 python3 tests/test_mcp.py     # MCP stdio·HTTP 핸드셰이크 + 도구 12종 + export/import 라운드트립

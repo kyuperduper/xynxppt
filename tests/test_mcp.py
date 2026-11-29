@@ -10,6 +10,8 @@ Run:  python3 tests/test_mcp.py
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import select
@@ -139,6 +141,20 @@ def http_get(port: int, path: str) -> tuple[int, dict | None]:
     with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=15) as res:
         body = res.read()
         return res.status, json.loads(body) if body else None
+
+
+def http_post_raw(port: int, body: bytes, content_type: str, path: str = "/open-pptx",
+                  headers: dict | None = None) -> tuple[int, dict | None]:
+    hdrs = {"Content-Type": content_type}
+    hdrs.update(headers or {})
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as res:
+            raw = res.read()
+            return res.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        return exc.code, (json.loads(raw) if raw else None)
 
 
 # ───────────────────────────── tests ─────────────────────────────
@@ -370,6 +386,100 @@ def test_http(tmp: str) -> None:
             proc.kill()
 
 
+def test_open_pptx(tmp: str) -> None:
+    """로컬 브리지 POST /open-pptx — 저장·파일명 정리·dry_run·오류 응답 (실제 HTTP)."""
+    print("\n── 로컬 브리지 (/open-pptx) ─────────────────────")
+    port = free_port()
+    open_dir = os.path.join(tmp, "opened")
+    env = dict(os.environ, XYNXPPT_NO_LAUNCH="1")
+    proc = subprocess.Popen([sys.executable, HTTP, "--port", str(port), "--root", tmp,
+                             "--open-dir", open_dir],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, cwd=ROOT, env=env)
+    try:
+        deadline = time.time() + 20
+        health = None
+        while time.time() < deadline:
+            try:
+                status, health = http_get(port, "/health")
+                if status == 200:
+                    break
+            except (urllib.error.URLError, ConnectionError):
+                time.sleep(0.25)
+        check("브리지 기동", bool(health) and health.get("ok") is True, str(health)[:120])
+        if health:
+            eq("health.open_endpoint", health.get("open_endpoint"), "/open-pptx")
+            eq("health.open_dir", os.path.realpath(health.get("open_dir") or ""), os.path.realpath(open_dir))
+            eq("health.launch_disabled", health.get("launch_disabled"), True)
+
+        sample = os.path.join(ROOT, "sample-deck.pptx")
+        with open(sample, "rb") as fh:
+            pptx = fh.read()
+        want_sha = hashlib.sha256(pptx).hexdigest()
+
+        status, res = http_post(port, {"name": "분기 발표.pptx",
+                                       "data": base64.b64encode(pptx).decode()}, "/open-pptx")
+        eq("JSON(base64) 상태", status, 200)
+        body = res or {}
+        eq("JSON(base64) ok", body.get("ok"), True)
+        eq("JSON(base64) 파일명", body.get("filename"), "분기 발표.pptx")
+        eq("JSON(base64) 바이트", body.get("bytes"), len(pptx))
+        eq("JSON(base64) 저장 경로", os.path.realpath(body.get("path") or ""),
+           os.path.realpath(os.path.join(open_dir, "분기 발표.pptx")))
+        saved = body.get("path")
+        check("저장된 바이트 일치", bool(saved) and os.path.isfile(saved) and
+              hashlib.sha256(open(saved, "rb").read()).hexdigest() == want_sha)
+        eq("dry_run 이면 launch.launched=False", (body.get("launch") or {}).get("launched"), False)
+        eq("dry_run 이유", (body.get("launch") or {}).get("reason"), "dry_run")
+        eq("dryRun 플래그", body.get("dryRun"), True)
+
+        status, again = http_post(port, {"name": "분기 발표.pptx", "data": base64.b64encode(pptx).decode()},
+                                  "/open-pptx")
+        eq("재전송 상태", status, 200)
+        eq("같은 이름은 덮어쓰기", (again or {}).get("overwritten"), True)
+
+        status, rawres = http_post_raw(port, pptx,
+                                       "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                       headers={"X-Filename": "../../etc/raw deck.pptx"})
+        eq("raw 본문 상태", status, 200)
+        eq("raw 파일명 경로 탈출 제거", (rawres or {}).get("filename"), "raw deck.pptx")
+        raw_path = (rawres or {}).get("path") or ""
+        check("raw 저장은 open_dir 안", os.path.realpath(os.path.dirname(raw_path)) == os.path.realpath(open_dir),
+              raw_path)
+
+        status, weird = http_post(port, {"name": 'a<>:"|?*.pptx', "data": base64.b64encode(pptx).decode()},
+                                  "/open-pptx")
+        eq("금지 문자 상태", status, 200)
+        check("금지 문자 치환", all(c not in (weird or {}).get("filename", "") for c in '<>:"|?*'),
+              str((weird or {}).get("filename")))
+
+        status, dry = http_post(port, {"name": "dry.pptx", "data": base64.b64encode(pptx).decode(),
+                                       "dryRun": True}, "/open-pptx")
+        eq("dryRun 요청 상태", status, 200)
+        eq("dryRun 요청 저장", os.path.isfile(os.path.join(open_dir, "dry.pptx")), True)
+
+        status, bad = http_post_raw(port, json.dumps({"name": "x.pptx",
+                                                      "data": base64.b64encode(b"hello").decode()}).encode(),
+                                    "application/json")
+        eq("pptx 아닌 데이터 거부", status, 400)
+        check("pptx 아닌 데이터 오류문", "pptx" in str((bad or {}).get("error")), str(bad)[:120])
+
+        status, empty = http_post_raw(port, b"", "application/octet-stream")
+        eq("빈 본문 거부", status, 400)
+
+        try:
+            http_get(port, "/open-pptx")
+            check("GET /open-pptx → 405", False, "405가 아님")
+        except urllib.error.HTTPError as exc:
+            eq("GET /open-pptx → 405", exc.code, 405)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 def main() -> int:
     os.makedirs(OUT, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="xynxppt-mcp-")
@@ -377,6 +487,7 @@ def main() -> int:
     try:
         test_stdio(tmp)
         test_http(tmp)
+        test_open_pptx(tmp)
     finally:
         if os.environ.get("KEEP_MCP_TMP"):
             print("kept:", tmp)

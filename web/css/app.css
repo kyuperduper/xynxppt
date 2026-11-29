@@ -548,6 +548,14 @@ body:has(#notes-bar.open) .view-hint{opacity:0}
 .drive-row .d-meta{font-size:9.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .drive-empty{font-size:10.5px;color:var(--muted);padding:8px 2px;line-height:1.6}
 .drive-empty.err{color:#ffb3ba}
+.drive-row .d-name{text-decoration:none;color:var(--text)}
+.drive-row .d-name:hover{color:var(--accent-2);text-decoration:underline}
+.drive-open-link{display:inline-block;margin-top:9px;font-size:11px;font-weight:600;color:var(--accent-2);text-decoration:none;padding:5px 9px;border-radius:7px;background:rgba(110,91,255,.14);border:1px solid rgba(110,91,255,.35)}
+.drive-open-link:hover{background:rgba(110,91,255,.24)}
+.drive-open-link[hidden]{display:none}
+.local-cmd{margin:2px 0 8px}
+.local-cmd code{display:block;background:#0b0d12;border:1px solid var(--line-soft);border-radius:7px;padding:9px 11px;font-size:11px;color:#cbbfff;overflow:auto;white-space:pre}
+.local-card .drive-empty code{background:var(--panel-3);padding:1px 5px;border-radius:4px;font-size:10px;color:#cbbfff}
 
 /* .pptx / .json drag & drop */
 .drop-hint{

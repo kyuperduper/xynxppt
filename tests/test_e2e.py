@@ -1257,6 +1257,309 @@ def google_drive_backup_and_restore(page):
     assert_eq(page.evaluate("FigDeck.getDoc().slides[0].elements[0].text"), "복원 완료", "restored content")
 
 
+SLIDES_GIS_VIEW = "https://docs.google.com/presentation/d/present-new/edit"
+
+
+@test
+def google_slides_export_and_import(page):
+    """Google Slides 변환 업로드(webViewLink) → 목록 → .pptx export로 새로 열기·병합 (API 모킹)."""
+    from urllib.parse import urlparse, parse_qs
+
+    state = {"folders": [], "slides": [], "uploads": [], "exports": []}
+    b64 = page.evaluate("""async () => {
+        const blob = await FigDeck.buildPptxBlob();
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let s = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        return btoa(s);
+    }""")
+    pptx_bytes = base64.b64decode(b64)
+    deck_slides = page.evaluate("FigDeck.getDoc().slides.length")
+    deck_title = page.evaluate("FigDeck.getDoc().title")
+
+    def handler(route):
+        url = route.request.url
+        method = route.request.method
+        if "accounts.google.com" in url:
+            return route.fulfill(status=200, content_type="application/javascript", body=GIS_STUB)
+        u = urlparse(url)
+        q = parse_qs(u.query)
+        if u.path == "/drive/v3/files" and method == "GET":
+            query = q.get("q", [""])[0]
+            if "application/vnd.google-apps.presentation" in query:
+                return route.fulfill(status=200, content_type="application/json",
+                                    body=json.dumps({"files": state["slides"]}))
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"files": []}))
+        if u.path == "/drive/v3/files" and method == "POST":
+            body = json.loads(route.request.post_data or "{}")
+            state["folders"].append(body.get("name"))
+            return route.fulfill(status=200, content_type="application/json",
+                                body=json.dumps({"id": "sldfolder1", "name": body.get("name")}))
+        if u.path.startswith("/upload/drive/v3/files"):
+            buf = route.request.post_data_buffer or b""
+            post = buf.decode("utf-8", "replace")
+            meta = {}
+            marker = "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+            if marker in post:
+                try:
+                    meta = json.loads(post.split(marker, 1)[1].split("\r\n--", 1)[0])
+                except Exception:
+                    meta = {}
+            state["uploads"].append({
+                "meta": meta,
+                "content_type": route.request.headers.get("content-type", ""),
+                "media_pptx": "Content-Type: application/vnd.openxmlformats-officedocument.presentationml.presentation" in post,
+                "size": len(buf),
+            })
+            name = meta.get("name") or ""
+            state["slides"].insert(0, {"id": "present-new", "name": name,
+                                       "modifiedTime": "2026-11-30T00:00:00.000Z",
+                                       "webViewLink": SLIDES_GIS_VIEW})
+            return route.fulfill(status=200, content_type="application/json",
+                                body=json.dumps({"id": "present-new", "name": name,
+                                                 "webViewLink": SLIDES_GIS_VIEW}))
+        if u.path.startswith("/drive/v3/files/") and u.path.endswith("/export"):
+            state["exports"].append({"id": u.path.split("/")[-2], "mime": q.get("mimeType", [""])[0]})
+            return route.fulfill(status=200,
+                                content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                body=pptx_bytes)
+        return route.fulfill(status=404, body="{} ")
+
+    page.route("https://accounts.google.com/**", handler)
+    page.route("https://www.googleapis.com/**", handler)
+
+    page.click("[data-testid=btn-drive]")
+    page.wait_for_timeout(250)
+    page.fill("#drive-client-id", "1234-slides.apps.googleusercontent.com")
+    page.click("[data-testid=drive-save-client]")
+    page.wait_for_timeout(300)
+    page.click("[data-testid=drive-connect]")
+    page.wait_for_function("() => FigDeck.gdrive.status().connected", timeout=8000)
+
+    note = page.locator("[data-testid=drive-slides-note]").inner_text()
+    assert_true("drive.file" in note, note)
+
+    # ① Google Slides로 내보내기 → 변환 업로드 + webViewLink
+    page.click("[data-testid=drive-slides-export]")
+    page.wait_for_function("() => FigDeck.gdrive.lastExport() !== null", timeout=30000)
+    up = state["uploads"][-1]
+    assert_eq(up["meta"].get("mimeType"), "application/vnd.google-apps.presentation", "converted mimeType")
+    assert_eq(up["meta"].get("parents"), ["sldfolder1"], "uploaded into the slides folder")
+    assert_true("XynxPPT Slides" in state["folders"], str(state["folders"]))
+    assert_true(up["content_type"].startswith("multipart/related"), up["content_type"])
+    assert_true(up["media_pptx"], "media part is pptx")
+    assert_true(up["size"] > 20000, f"upload size {up['size']}")
+    export_info = page.evaluate("FigDeck.gdrive.lastExport()")
+    assert_eq(export_info["webViewLink"], SLIDES_GIS_VIEW, "webViewLink kept")
+    link = page.locator("[data-testid=drive-slides-open]")
+    assert_true(link.is_visible(), "open-in-Slides link visible")
+    assert_eq(link.get_attribute("href"), SLIDES_GIS_VIEW, "link href")
+    assert_eq(link.get_attribute("target"), "_blank", "opens in a new tab")
+    page.wait_for_function("() => document.querySelectorAll('#drive-slides-list .drive-row').length > 0", timeout=15000)
+    row_name = page.locator("#drive-slides-list .drive-row .d-name").first.inner_text()
+    assert_eq(row_name, deck_title, "slides list shows the deck title")
+
+    # ② 목록에서 “병합” → 현재 덱 끝에 슬라이드 추가
+    before = page.evaluate("FigDeck.getDoc().slides.length")
+    page.click("[data-testid=drive-slide-merge]")
+    page.wait_for_function(f"() => FigDeck.getDoc().slides.length > {before}", timeout=30000)
+    assert_eq(page.evaluate("FigDeck.getDoc().slides.length"), before + deck_slides, "merged slide count")
+    assert_eq(state["exports"][-1]["mime"],
+              "application/vnd.openxmlformats-officedocument.presentationml.presentation", "export mime")
+    assert_eq(state["exports"][-1]["id"], "present-new", "exported the listed presentation")
+
+    # ③ “새로 열기” → 다운로드한 .pptx를 캔버스에 복원
+    page.click("[data-testid=drive-slide-open]")
+    page.wait_for_function(f"() => FigDeck.getDoc().slides.length === {deck_slides}", timeout=30000)
+    assert_eq(page.evaluate("FigDeck.getDoc().title"), deck_title, "replaced with the Google Slides copy")
+    assert_true(page.evaluate("document.querySelectorAll('.slide-canvas').length") > 0, "canvas rendered")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def google_slides_all_scope_switch(page):
+    """“Drive 전체 Slides 보기”를 켜고 연결하면 drive.readonly가 함께 요청되고 안내 문구가 바뀐다."""
+
+    def handler(route):
+        from urllib.parse import urlparse, parse_qs
+        url = route.request.url
+        if "accounts.google.com" in url:
+            return route.fulfill(status=200, content_type="application/javascript", body=GIS_STUB)
+        u = urlparse(url)
+        q = parse_qs(u.query)
+        if u.path == "/drive/v3/files" and route.request.method == "GET":
+            if "presentation" in q.get("q", [""])[0]:
+                return route.fulfill(status=200, content_type="application/json",
+                                     body=json.dumps({"files": [{"id": "p9", "name": "회사 템플릿",
+                                                                  "webViewLink": SLIDES_GIS_VIEW}]}))
+            return route.fulfill(status=200, content_type="application/json", body='{"files": []}')
+        return route.fulfill(status=404, body="{}")
+
+    page.route("https://accounts.google.com/**", handler)
+    page.route("https://www.googleapis.com/**", handler)
+    page.click("[data-testid=btn-drive]")
+    page.wait_for_timeout(200)
+    page.fill("#drive-client-id", "1234-all.apps.googleusercontent.com")
+    page.click("[data-testid=drive-save-client]")
+    page.wait_for_timeout(250)
+    page.check("[data-testid=drive-slides-all]")
+    page.click("[data-testid=drive-connect]")
+    page.wait_for_function("() => FigDeck.gdrive.status().connected", timeout=8000)
+    scope = page.evaluate("FigDeck.gdrive.scope()")
+    assert_true("drive.readonly" in scope, scope)
+    assert_true("drive.file" in scope, scope)
+    assert_eq(page.evaluate("FigDeck.gdrive.allSlidesScope()"), True, "all-slides scope flag")
+    note = page.locator("[data-testid=drive-slides-note]").inner_text()
+    assert_true("drive.readonly" in note, note)
+    page.wait_for_function("() => document.querySelectorAll('#drive-slides-list .drive-row').length > 0", timeout=15000)
+
+
+@test
+def powerpoint_local_bridge(page):
+    """내보내기 메뉴 → POST /open-pptx(실제 로컬 서버) → 파일 저장, 미연결이면 실행 명령 안내."""
+    import socket
+    import subprocess
+    import time as _time
+    import urllib.request
+    import zipfile
+
+    def free_port():
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    port = free_port()
+    open_dir = os.path.join(OUT, "open-bridge")
+    if os.path.isdir(open_dir):
+        for name in os.listdir(open_dir):
+            try:
+                os.remove(os.path.join(open_dir, name))
+            except OSError:
+                pass
+    env = dict(os.environ, XYNXPPT_NO_LAUNCH="1")
+    proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "local", "server.py"),
+                             "--port", str(port), "--root", open_dir, "--open-dir", open_dir],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    try:
+        deadline = _time.time() + 20
+        up = False
+        while _time.time() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as res:
+                    up = res.status == 200
+                if up:
+                    break
+            except Exception:
+                _time.sleep(0.2)
+        assert_true(up, "local bridge started")
+
+        page.evaluate("p => FigDeck.localBridge.setBase(p)", f"http://127.0.0.1:{port}")
+        info = page.evaluate("FigDeck.localBridge.probe()")
+        assert_eq(info.get("open_endpoint"), "/open-pptx", "health wiring")
+        assert_eq(page.evaluate("FigDeck.localBridge.status().connected"), True, "bridge connected")
+
+        page.fill("#doc-title", "브리지 테스트")
+        page.press("#doc-title", "Tab")
+        page.wait_for_timeout(250)
+        page.click("[data-testid=btn-export-menu]")
+        page.wait_for_timeout(200)
+        page.click("[data-testid=btn-export-open-local]")
+        page.wait_for_function("() => { const r = FigDeck.localBridge.lastResult(); return r && r.ok; }", timeout=40000)
+        res = page.evaluate("FigDeck.localBridge.lastResult()")
+        assert_true(res["ok"], str(res))
+        assert_eq(res["filename"], "브리지 테스트.pptx", "safe name sent")
+        assert_eq(res["dryRun"], True, "headless: no app launch")
+        assert_eq((res.get("launch") or {}).get("launched"), False, "not launched")
+        saved = res["path"]
+        assert_true(os.path.realpath(os.path.dirname(saved)) == os.path.realpath(open_dir), saved)
+        assert_true(os.path.isfile(saved), "file saved by the bridge")
+        assert_true(os.path.getsize(saved) > 20000, f"saved size {os.path.getsize(saved)}")
+        with zipfile.ZipFile(saved) as z:
+            names = z.namelist()
+        assert_true("ppt/presentation.xml" in names, "saved file is a real .pptx")
+        assert_true(page.locator("#toast").is_visible(), "toast shown")
+
+        # 연결되지 않았을 때 → 실행 명령 안내 모달
+        page.evaluate("FigDeck.localBridge.setBase('http://127.0.0.1:%d')" % free_port())
+        page.click("[data-testid=btn-export-menu]")
+        page.wait_for_timeout(200)
+        page.click("[data-testid=btn-export-open-local]")
+        page.wait_for_function("() => !document.getElementById('local-modal').hidden", timeout=15000)
+        cmd = page.locator("[data-testid=local-modal] #local-cmd").inner_text()
+        assert_true("python3 local/server.py" in cmd, cmd)
+        modal_text = page.locator("[data-testid=local-modal]").inner_text()
+        assert_true("4790" in modal_text, "port guidance")
+        page.click("#local-close")
+        page.wait_for_timeout(200)
+        assert_eq(page.evaluate("document.getElementById('local-modal').hidden"), True, "help closes")
+        noise = [e for e in page.errors if "ERR_CONNECTION_REFUSED" not in e]
+        assert_eq(noise, [], "console errors (aside from the deliberate offline probe)")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except Exception:
+            proc.kill()
+
+
+@test
+def pwa_file_handlers_and_launch_queue(page):
+    """manifest.file_handlers(.pptx/.figdeck.json) + launchQueue로 OS에서 넘어온 파일 자동 열기."""
+    manifest = page.evaluate("fetch('manifest.webmanifest').then(r => r.json())")
+    handlers = manifest.get("file_handlers") or []
+    assert_eq(len(handlers), 1, "one file handler")
+    accept = handlers[0].get("accept") or {}
+    pptx_exts = accept.get("application/vnd.openxmlformats-officedocument.presentationml.presentation") or []
+    json_exts = accept.get("application/json") or []
+    assert_true(".pptx" in pptx_exts, str(accept))
+    assert_true(".figdeck.json" in json_exts, str(accept))
+    assert_eq(handlers[0].get("action"), "./index.html", "handler action")
+
+    page.add_init_script("""
+        window.__launchCb = null;
+        Object.defineProperty(window, 'launchQueue', {
+            value: { setConsumer: function (cb) { window.__launchCb = cb; } },
+            configurable: true, writable: true
+        });
+    """)
+    page.reload()
+    page.wait_for_selector("body[data-ready='1']")
+    assert_eq(page.evaluate("FigDeck.launch.supported()"), True, "launchQueue consumer registered")
+    assert_eq(page.evaluate("typeof window.__launchCb"), "function", "consumer captured")
+
+    b64 = base64.b64encode(open(os.path.join(ROOT, "sample-deck.pptx"), "rb").read()).decode()
+    page.evaluate("""async (b64) => {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const f = new File([bytes], '런칭 덱.pptx',
+            { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+        const cb = window.__launchCb || FigDeck.launch.deliver;
+        cb({ files: [f] });
+    }""", b64)
+    page.wait_for_function("() => FigDeck.launch.last() !== null", timeout=10000)
+    last = page.evaluate("FigDeck.launch.last()")
+    assert_eq(last["count"], 1, "one launched file")
+    assert_eq(last["names"][0], "런칭 덱.pptx", "launched file name")
+    page.wait_for_function("() => FigDeck.getDoc().title === 'Product Deck'", timeout=30000)
+    assert_eq(page.evaluate("FigDeck.getDoc().slides.length"), 3, "pptx opened from the OS association")
+    assert_true(page.locator(".slide-canvas").count() > 0, "rendered")
+
+    page.evaluate("""() => {
+        const doc = FigDeck.getDoc();
+        doc.title = '런칭 JSON';
+        doc.slides = doc.slides.slice(0, 2);
+        const f = new File([JSON.stringify(doc)], '런칭.JSON', { type: 'application/json' });
+        const cb = window.__launchCb || FigDeck.launch.deliver;
+        cb({ files: [f] });
+    }""")
+    page.wait_for_function("() => FigDeck.getDoc().title === '런칭 JSON'", timeout=20000)
+    assert_eq(page.evaluate("FigDeck.getDoc().slides.length"), 2, "json opened from the OS association")
+    assert_eq(page.errors, [], "console errors")
+
+
 @test
 def google_drive_client_id_persists(page):
     """OAuth Client ID는 IndexedDB 설정에 남아 새로고침 후에도 유지된다."""

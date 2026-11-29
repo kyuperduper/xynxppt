@@ -72,6 +72,11 @@
 - 자동 저장: 변경 시 350ms 디바운스로 **IndexedDB**(`xynxppt-db`)에 저장. 예전 `localStorage`(`figdeck.doc.v1`) 문서는
   첫 실행에서 자동 마이그레이션.
 - Google Drive: `.json`(+옵션 `.pptx`)을 `XynxPPT Backups` 폴더에 업로드, 목록에서 복원.
+- Google Slides: 현재 덱을 `.pptx`로 변환 업로드(`mimeType: application/vnd.google-apps.presentation`)하고 `webViewLink`로 열기,
+  Drive 프레젠테이션을 `export?mimeType=…presentationml.presentation`으로 받아 **새로 열기 / 현재 덱에 병합**.
+  스코프는 `drive.file`(기본) 또는 `drive.readonly`(Drive 전체 Slides 목록), 모달에 범위를 명시.
+- PowerPoint 앱으로 열기: 내보내기 메뉴 → 로컬 브리지(`local/server.py` `POST /open-pptx`) → 로컬 저장 후 OS 기본 앱 실행.
+- PWA `file_handlers`: `.pptx`·`.json`·`.figdeck.json`을 설치한 앱으로 열면 `launchQueue`가 받아 자동 로드.
 - PPTX: 16:9는 13.333×7.5in, 4:3은 10×7.5in. 아래 매핑 표 참고.
 
 | 앱 | PPTX |
@@ -105,6 +110,8 @@
 | PWA | manifest·서비스 워커·아이콘, 오프라인 앱 셸 | 오프라인에서 앱 실행, 번들 캐시 |
 | 저장 | IndexedDB(`xynxppt-db`), localStorage v1 자동 마이그레이션 | 6MB 문서도 저장·복원 |
 | 백업 | GIS + Drive v3 `drive.file`, `XynxPPT Backups` 폴더 업로드/복원 | 백업 목록에서 복원 성공 |
+| Slides | 변환 업로드(`application/vnd.google-apps.presentation`) + `webViewLink`, `export` 다운로드 | 링크로 열기, 받은 슬라이드가 그대로 복원 |
+| 로컬 열기 | `POST /open-pptx` → `--open-dir` 저장 → `open`/`os.startfile`/`xdg-open` | 저장된 `.pptx`가 zip 구조 검증 통과 |
 
 ## 7. 비기능 요구사항
 

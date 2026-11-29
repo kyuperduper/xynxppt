@@ -1,5 +1,5 @@
 /* XynxPPT service worker — offline app shell (incl. PptxGenJS + JSZip bundles) */
-const CACHE = 'xynxppt-v2.2.0';
+const CACHE = 'xynxppt-v2.3.0';
 const shell = [
   './',
   './index.html',
@@ -18,6 +18,7 @@ const shell = [
   './js/exporter.js',
   './js/importer.js',
   './js/gdrive.js',
+  './js/local.js',
   './js/actions.js',
   './js/components.js',
   './js/contextmenu.js',
