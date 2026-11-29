@@ -78,4 +78,109 @@ with sync_playwright() as p:
 
     page.screenshot(path=os.path.join(OUT, "live.png"))
     print("console errs :", errs)
+
+    # ─────────────────────── 3차 확장: 우클릭 · 프레임 · 컴포넌트 · 슬라이드 다중 ───────────────────────
+    fails = []
+
+    def check(name, cond, detail=""):
+        print(("  [OK ] " if cond else "  [FAIL] ") + name + ((" — " + str(detail)) if detail else ""))
+        if not cond:
+            fails.append(name)
+
+    ctx = b.new_context(viewport={"width": 1500, "height": 950}, accept_downloads=True)
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = ctx.new_page()
+    page.on("pageerror", lambda e: errs.append("pageerror(3차): " + str(e)))
+    page.goto(URL + "?v=3rd", wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_selector("body[data-ready='1']", timeout=60000)
+    page.wait_for_timeout(900)
+
+    version = page.evaluate("window.FigDeck ? FigDeck.version : null")
+    check("라이브 버전 2.2.0", version == "2.2.0", version)
+    check("contextmenu.js 로드", page.evaluate("typeof FD.contextMenu === 'object'"))
+    check("components/actions 로드", page.evaluate("typeof FD.components === 'object' && typeof FD.actions === 'object'"))
+    check("프레임 도구 버튼", page.locator("[data-testid=tool-frame]").count() == 1)
+    check("컴포넌트 패널", page.locator("[data-testid=component-list]").count() == 1)
+
+    # 우클릭 메뉴
+    el = page.evaluate("() => { const s = FigDeck.getDoc().slides[0]; return s.elements.find(e => e.type === 'text' && e.text).id; }")
+    box = page.locator(f'.el[data-el="{el}"]:visible').first.bounding_box()
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, button="right")
+    page.wait_for_timeout(300)
+    labels = page.evaluate("FigDeck.contextMenu.labels()")
+    check("요소 우클릭 메뉴", all(k in labels for k in ["스타일 복사", "프레임으로 감싸기", "컴포넌트로 등록", "잠금"]), labels[:4])
+    page.screenshot(path=os.path.join(OUT, "live-context-menu.png"))
+    page.keyboard.press("Escape")
+
+    # 프레임
+    ids = page.evaluate("() => FigDeck.getDoc().slides[1].elements.slice(0,2).map(e => e.id)")
+    page.evaluate("ids => { FigDeck.slides.select([FigDeck.getDoc().slides[1].id]); FigDeck.select(ids); }", ids)
+    page.keyboard.press("Control+Alt+g")
+    page.wait_for_timeout(500)
+    frame_id = page.evaluate("() => FigDeck.getState().selection[0]")
+    frame = page.evaluate("id => FigDeck.element(id)", frame_id)
+    check("프레임 생성", frame and frame["type"] == "frame" and len(frame["children"]) == 2, frame and frame.get("name"))
+
+    # 컴포넌트 + 인스턴스 + 동기화
+    page.keyboard.press("Control+Alt+k")
+    page.wait_for_timeout(500)
+    comps = page.evaluate("FigDeck.components.list()")
+    check("컴포넌트 등록", len(comps) == 1, comps)
+    check("패널 행", page.locator(".component-row").count() == 1)
+    inst = page.evaluate("id => FigDeck.components.addInstance(id)", comps[0]["id"]) if comps else None
+    page.wait_for_timeout(400)
+    page.evaluate("""() => {
+        const m = FD.model.doc.components[0];
+        const master = FD.model.locate(m.masterId).el;
+        master.children[0].fill = '#FF0066';
+        FD.model.tx(() => {});
+        FD.view.render();
+    }""")
+    page.wait_for_timeout(400)
+    synced = page.evaluate("id => FigDeck.element(id).children[0].fill", inst) if inst else None
+    check("인스턴스 실시간 동기화", synced == "#FF0066", synced)
+    page.screenshot(path=os.path.join(OUT, "live-components.png"))
+
+    # 슬라이드 다중 선택 + 창 간 복붙
+    page.click('[data-testid="slide-item-1"]')
+    page.wait_for_timeout(250)
+    page.click('[data-testid="slide-item-2"]', modifiers=["Shift"])
+    page.wait_for_timeout(300)
+    sel = page.evaluate("FigDeck.getState().slideSelection")
+    check("슬라이드 다중 선택", len(sel) == 2, len(sel))
+    page.keyboard.press("Control+c")
+    page.wait_for_timeout(500)
+    clip = page.evaluate("navigator.clipboard.readText()")
+    check("슬라이드 클립보드 마커", clip.startswith("XYNXPPT-SLIDES:1"), clip[:20])
+    other = ctx.new_page()
+    other.goto(URL + "?v=3rd", wait_until="domcontentloaded", timeout=60000)
+    other.wait_for_selector("body[data-ready='1']", timeout=60000)
+    other.wait_for_timeout(600)
+    before_n = other.evaluate("FigDeck.getDoc().slides.length")
+    other.click('[data-testid="slide-item-1"]')
+    other.keyboard.press("Control+v")
+    other.wait_for_timeout(1200)
+    after_n = other.evaluate("FigDeck.getDoc().slides.length")
+    check("다른 창에서 여러 장 붙여넣기", after_n == before_n + 2, f"{before_n} → {after_n}")
+    other.close()
+
+    # 이미지로 복사
+    meta = page.evaluate("() => FigDeck.copySlideImage()")
+    page.wait_for_timeout(300)
+    check("PNG 클립보드 복사 3200×1800", meta["width"] == 3200 and meta["height"] == 1800, meta)
+
+    # .pptx 병합
+    merge_path = os.path.join(OUT, "live-merge-source.pptx")
+    urllib.request.urlretrieve(SAMPLE, merge_path)
+    n0 = page.evaluate("FigDeck.getDoc().slides.length")
+    page.set_input_files("[data-testid=file-merge-pptx]", merge_path)
+    page.wait_for_timeout(2500)
+    n1 = page.evaluate("FigDeck.getDoc().slides.length")
+    check("pptx 병합 Import", n1 > n0, f"{n0} → {n1}")
+
+    print("live console errors:", errs[-3:] if errs else [])
+    print("\n라이브 3차 검증:", "모두 통과" if not fails else f"{len(fails)}개 실패 → {fails}")
+    ctx.close()
     b.close()
+    if fails:
+        sys.exit(1)
