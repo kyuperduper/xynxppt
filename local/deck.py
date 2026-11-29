@@ -848,12 +848,6 @@ def _line_of(shape) -> Dict[str, Any]:
     return {"stroke": color, "strokeWidth": max(1.0, width), "arrow": arrow}
 
 
-def _slide_at(doc_slides: List[Dict[str, Any]], index: int) -> Dict[str, Any]:
-    while len(doc_slides) <= index:
-        doc_slides.append(blank_slide(f"슬라이드 {len(doc_slides) + 1}"))
-    return doc_slides[index]
-
-
 def import_pptx(pptx_path: str, title: Optional[str] = None) -> Dict[str, Any]:
     """Read a .pptx into the figdeck document model."""
     try:
@@ -873,7 +867,6 @@ def import_pptx(pptx_path: str, title: Optional[str] = None) -> Dict[str, Any]:
     doc["slides"] = []
 
     def element_from_shape(shape, offset=(0.0, 0.0)) -> Optional[Dict[str, Any]]:
-        scale = 1.0
         left = _emu_to_px(shape.left, px_per_emu) - offset[0]
         top = _emu_to_px(shape.top, px_per_emu) - offset[1]
         width = max(1.0, _emu_to_px(shape.width, px_per_emu))

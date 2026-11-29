@@ -26,8 +26,7 @@ from typing import Any, Dict, List, Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from deck import (  # noqa: E402
-    DeckError, DeckStore, add_element_to_slide, create_doc, doc_stats, export_pptx,
-    import_pptx, new_element, normalize_doc,
+    DeckError, DeckStore, create_doc, doc_stats, export_pptx, import_pptx, new_element,
 )
 
 SERVER_NAME = "xynxppt"
