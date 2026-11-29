@@ -30,6 +30,7 @@ TOP_KINDS = {
     "pic": "{%s}pic" % NS["p"],
     "graphicFrame": "{%s}graphicFrame" % NS["p"],
     "grpSp": "{%s}grpSp" % NS["p"],
+    "cxnSp": "{%s}cxnSp" % NS["p"],
 }
 
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>XynxPPT — 피그마식 PPTX 슬라이드 에디터</title>
-<meta name="description" content="피그마처럼 조작하고 네이티브 .pptx로 내보내는 웹 슬라이드 에디터. 표·차트·그룹·PDF·Google Drive 백업.">
+<meta name="description" content="피그마처럼 조작하고 네이티브 .pptx로 내보내는 웹 슬라이드 에디터. 기존 .pptx 불러오기, 표·차트·그룹·PDF·Google Drive 백업.">
 <meta name="theme-color" content="#0b0d12">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
@@ -91,6 +91,12 @@
       </div>
 
       <span class="tb-sep"></span>
+
+      <label class="icon-btn" for="file-open-pptx" data-testid="btn-open-pptx" title="PowerPoint(.pptx) 열기 — 기존 pptx를 불러와 편집">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M6 3.5h7l4.5 4.5v6"/><path d="M13 3.5V8h4.5"/><path d="M6 3.5v17h5"/><path d="M15.5 13.5v7M12.8 17.8 15.5 20.5l2.7-2.7"/></svg>
+      </label>
+      <input id="file-open-pptx" data-testid="file-open-pptx" type="file"
+        accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/octet-stream" hidden>
 
       <button class="icon-btn" id="btn-save-json" data-testid="btn-save-json" title="JSON으로 저장">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M5 4.5h10.5L19 8v11.5H5z"/><path d="M8.5 4.5v5h6v-5"/><path d="M8.5 19.5v-5h7v5"/></svg>
@@ -208,6 +214,14 @@
       </div>
 
       <div class="view-hint" id="view-hint">Space+드래그 이동 · Ctrl+휠 확대 · <b>G</b> 그리드 뷰</div>
+
+      <div id="drop-hint" class="drop-hint" hidden>
+        <div class="drop-card">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M6 3.5h7l4.5 4.5v6"/><path d="M13 3.5V8h4.5"/><path d="M6 3.5v17h5"/><path d="M15.5 13.5v7M12.8 17.8 15.5 20.5l2.7-2.7"/></svg>
+          <b>.pptx 파일을 놓으면 바로 불러옵니다</b>
+          <i>.figdeck.json도 같은 방식으로 열 수 있어요</i>
+        </div>
+      </div>
 
       <div id="notes-bar" class="notes-bar" data-testid="notes-bar">
         <div class="notes-head">
@@ -568,6 +582,7 @@
   <div id="saved-badge" class="saved-badge" hidden>저장됨</div>
 </div>
 
+<script src="vendor/jszip.min.js"></script>
 <script src="vendor/pptxgen.bundle.js"></script>
 <script src="js/util.js"></script>
 <script src="js/store.js"></script>
@@ -578,6 +593,7 @@
 <script src="js/interact.js"></script>
 <script src="js/raster.js"></script>
 <script src="js/exporter.js"></script>
+<script src="js/importer.js"></script>
 <script src="js/gdrive.js"></script>
 <script src="js/app.js"></script>
 <script>

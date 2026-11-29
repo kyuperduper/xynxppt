@@ -23,3 +23,7 @@ echo "── PPTX structure check ───────────────�
 python3 tests/verify_pptx.py tests/out/verify-parity.pptx \
   --slides 1 --tables 1 --charts 1 --groups 1 --gradients 1 \
   --notes "발표자 노트입니다" --text "표 · 차트 · 그룹"
+
+echo
+echo "── MCP server (stdio + HTTP) ─────────────────────"
+python3 tests/test_mcp.py

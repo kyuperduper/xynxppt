@@ -1,11 +1,13 @@
-"""Live check against GitHub Pages: boot, PWA, export, PDF — against the deployed site."""
+"""Live check against GitHub Pages: boot, PWA, .pptx import, export, PDF — on the deployed site."""
 import json
 import os
 import sys
+import urllib.request
 
 from playwright.sync_api import sync_playwright
 
 URL = "https://kyuperduper.github.io/xynxppt/"
+SAMPLE = "https://kyuperduper.github.io/xynxppt/sample-deck.pptx"
 OUT = "/workspace/figdeck/tests/out"
 
 with sync_playwright() as p:
@@ -22,6 +24,7 @@ with sync_playwright() as p:
     version = page.evaluate("window.FigDeck ? FigDeck.version : null")
     print("app url      :", page.url)
     print("FigDeck      :", version)
+    print("JSZip        :", page.evaluate("typeof window.JSZip"))
     print("slides       :", page.evaluate("FigDeck.getDoc().slides.length"))
     print("store        :", page.evaluate("FigDeck.storeInfo()"))
     print("toolbar tools:", page.evaluate("document.querySelectorAll('.tool[data-tool]').length"))
@@ -36,6 +39,28 @@ with sync_playwright() as p:
     page.wait_for_timeout(500)
     print("table on new :", len(page.evaluate(
         "FigDeck.getDoc().slides.filter(s=>s.elements.some(e=>e.type==='table')).map(s=>s.name)")))
+
+    # ── live .pptx import: download the deployed sample and open it through the toolbar
+    local_sample = os.path.join(OUT, "live-import-source.pptx")
+    os.makedirs(OUT, exist_ok=True)
+    urllib.request.urlretrieve(SAMPLE, local_sample)
+    print("import file  :", os.path.basename(local_sample), os.path.getsize(local_sample), "bytes")
+    page.set_input_files("[data-testid=file-open-pptx]", local_sample)
+    page.wait_for_function("() => FigDeck.getDoc().slides[0].notes.length > 0", timeout=60000)
+    page.wait_for_timeout(600)
+    live_doc = page.evaluate("""() => { const d = FigDeck.getDoc(); return {
+        slides: d.slides.length, aspect: d.aspect, size: [d.slideW, d.slideH], title: d.title,
+        notes: d.slides.map(s => (s.notes||'').slice(0, 18)),
+        types: d.slides.flatMap(s => s.elements.map(e => e.type)),
+        headline: (d.slides[0].elements.find(e => e.type === 'text' && e.text) || {}).text || ''
+    }; }""")
+    print("import slides:", live_doc["slides"], "aspect", live_doc["aspect"], live_doc["size"])
+    print("import title :", live_doc["title"])
+    print("import notes :", live_doc["notes"])
+    print("import types :", sorted(set(live_doc["types"])))
+    print("import text  :", live_doc["headline"][:40].replace("\n", " / "))
+    print("import ok    :", live_doc["slides"] == 3 and live_doc["aspect"] == "16:9"
+          and "커버 슬라이드" in live_doc["notes"][0])
 
     with page.expect_download(timeout=90000) as dl:
         page.click("[data-testid=btn-export]")

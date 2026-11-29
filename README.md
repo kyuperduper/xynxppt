@@ -1,7 +1,9 @@
 # XynxPPT
 
 피그마처럼 조작하고, 결과물은 **네이티브 `.pptx`** 로 나오는 웹 슬라이드 에디터.
-브라우저만 있으면 되고, 서버·계정·설치가 필요 없습니다. **PWA로 설치**하면 오프라인에서도 열립니다.
+**기존 `.pptx`도 브라우저로 그대로 불러와** 고칠 수 있고, **MCP 서버**로 Claude Code·Cursor 같은
+AI 도구가 덱을 만들고 `.pptx`까지 내보낼 수 있습니다. 브라우저만 있으면 되고 서버·계정·설치가 필요 없습니다
+(**PWA로 설치**하면 오프라인에서도 열립니다).
 
 > 내부 코드명은 `figdeck`입니다(문서 JSON의 `app` 태그·`window.FigDeck` API는 그대로).
 
@@ -39,6 +41,10 @@
 - **발표 모드** — 전체화면 쇼, `←` `→` 이동, `ESC` 종료.
 
 **저장·내보내기**
+- **`.pptx` 불러오기 (Import)** — 툴바의 `.pptx 열기` 또는 창에 파일을 **끌어다 놓으면** 바로 편집합니다.
+  OOXML을 직접 읽어 슬라이드 크기(16:9·4:3 자동)·배경색·텍스트 상자·도형(사각형/둥근 사각형/원/삼각형/다이아몬드/별/선·화살표)·
+  단색·그라데이션 채우기·테두리·투명도·회전·글머리·정렬·폰트 크기/색·이미지(`ppt/media/*`)·표·차트·그룹·발표자 노트를 복원합니다.
+  JSZip은 저장소에 번들되어 있어 **오프라인에서도** 동작합니다(CDN 의존 없음).
 - **IndexedDB 자동 저장** (`xynxppt-db`) — 문서와 큰 이미지 data URL을 5MB localStorage 한계 없이 보관.
   예전 `localStorage` 문서는 첫 실행에서 자동으로 옮겨옵니다(마이그레이션).
 - **PWA** — `manifest.webmanifest` + 서비스 워커. 앱 셸과 PptxGenJS 번들을 캐시해 **오프라인 실행**.
@@ -55,6 +61,10 @@
 |---|---|
 | ![그룹·노트](screenshots/08-group-notes.png) | ![드라이브](screenshots/09-drive.png) |
 
+![.pptx 불러오기](screenshots/11-pptx-import.png)
+
+_기존 발표자료를 그대로 불러와 편집합니다 — 슬라이드·도형·텍스트·배경·발표자 노트까지 복원._
+
 ## 실행
 
 정적 파일이라 아무 정적 서버로 띄우면 됩니다.
@@ -66,8 +76,61 @@ python3 serve.py            # → http://localhost:8000  (web/ 서빙)
 python3 -m http.server 8000 --directory web
 ```
 
-`web/vendor/pptxgen.bundle.js` (PptxGenJS 3.12.0)가 저장소에 들어 있어 **오프라인에서도** 내보내기가 됩니다.
-서비스 워커는 `http(s)`에서만 등록되므로 `file://`로 열면 PWA 기능만 빠집니다.
+`web/vendor/pptxgen.bundle.js` (PptxGenJS 3.12.0)와 `web/vendor/jszip.min.js` (JSZip 3.10.1)가 저장소에 들어 있어
+**오프라인에서도** `.pptx` 내보내기·불러오기가 됩니다. 서비스 워커는 `http(s)`에서만 등록되므로 `file://`로 열면 PWA 기능만 빠집니다.
+
+## MCP 서버 (Claude Code · Cursor)
+
+`local/`의 MCP 서버가 `.figdeck.json` 덱을 읽고 쓰며, `export_pptx`로 **실제 네이티브 `.pptx`** 를 만들고
+`import_pptx`로 기존 `.pptx`를 덱으로 가져옵니다. 웹 에디터와 **같은 JSON 스키마**라서 서로 열고 이어서 편집할 수 있습니다.
+
+```bash
+pip install python-pptx                 # .pptx 읽기/쓰기
+
+# 1) stdio (Claude Code·Cursor가 프로세스를 직접 띄우는 방식)
+python3 local/mcp_server.py --root ./decks --deck deck.figdeck.json
+
+# 2) HTTP (POST /mcp, 기본 포트 4790)
+python3 local/server.py --port 4790 --root ./decks
+curl -s localhost:4790/health | python3 -m json.tool
+```
+
+**Claude Code 등록**
+
+```bash
+# stdio
+claude mcp add xynxppt -- python3 /path/to/xynxppt/local/mcp_server.py --root /path/to/decks
+
+# HTTP
+claude mcp add --transport http xynxppt http://localhost:4790/mcp
+```
+
+**Cursor** — `~/.cursor/mcp.json`(또는 프로젝트 `.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "xynxppt": {
+      "command": "python3",
+      "args": ["/path/to/xynxppt/local/mcp_server.py", "--root", "/path/to/decks"]
+    }
+  }
+}
+```
+
+**도구 12종** — `create_deck`, `get_deck`, `add_slide`, `add_text`, `add_shape`, `add_table`, `add_chart`,
+`set_notes`, `update_element`, `delete_element`, `import_pptx`, `export_pptx`.
+좌표·글자 크기는 웹 에디터와 같은 **px 단위**(16:9 = 1280×720, 4:3 = 960×720)입니다.
+
+```jsonc
+// tools/call 예시
+{"name": "create_deck", "arguments": {"deck": "pitch.figdeck.json", "title": "시리즈 A", "aspect": "16:9"}}
+{"name": "add_text",   "arguments": {"deck": "pitch.figdeck.json", "slide": 1, "text": "한 줄 소개", "x": 80, "y": 70, "w": 700, "h": 90, "font_size": 44, "bold": true}}
+{"name": "add_chart",  "arguments": {"deck": "pitch.figdeck.json", "slide": 1, "chart_type": "bar", "labels": ["Q1","Q2"], "values": [120, 185], "x": 700, "y": 320}}
+{"name": "export_pptx","arguments": {"deck": "pitch.figdeck.json", "pptx_path": "pitch.pptx"}}
+```
+
+MCP가 만든 덱 파일은 웹 에디터의 **JSON 불러오기**로도 바로 열립니다.
 
 ## Google Drive 백업 설정
 
@@ -110,16 +173,28 @@ python3 -m http.server 8000 --directory web
 ## 검증
 
 ```bash
-./tests/run_all.sh            # E2E 46 + 내보내기 검증 전부
-python3 tests/test_e2e.py     # E2E만 (46 케이스)
+./tests/run_all.sh            # E2E 53 + 내보내기 검증 + MCP 테스트 전부
+python3 tests/test_e2e.py     # E2E만 (53 케이스, 그중 .pptx Import 6 + MCP 덱 호환 1)
 python3 tests/test_export.py  # 다운로드 → OOXML/python-pptx 내부 검증
+python3 tests/test_mcp.py     # MCP stdio·HTTP 핸드셰이크 + 도구 12종 + export/import 라운드트립
 python3 tests/verify_pptx.py tests/out/verify-parity.pptx --tables 1 --charts 1 --groups 1 \
         --notes "발표자 노트입니다" --text "매출"
-python3 tests/make_screenshots.py   # screenshots/ 재생성
+python3 tests/make_external_pptx.py        # python-pptx로 만든 '외부' 4:3 덱 (Import 검증용)
+python3 tests/make_screenshots.py          # screenshots/ 재생성
 ```
 
 E2E는 `PLAYWRIGHT_BROWSERS_PATH` / `LD_LIBRARY_PATH` 로 크로미움을 찾습니다.
 `tests/run_all.sh`가 이 환경 경로를 자동으로 잡아 줍니다.
+
+검증 항목(2차 확장):
+
+- **`.pptx` Import 라운드트립** — XynxPPT가 내보낸 덱을 브라우저에서 다시 Import해
+  슬라이드·배경·텍스트·그라데이션·투명도·회전·별/선 화살표·이미지(data URL)·표(2×3)·차트(값·제목)·그룹(자식 2)·노트가 그대로인지 확인
+- **외부 `.pptx`** — python-pptx로 만든 4:3 발표자료(그라데이션·투명도·회전 15°·화살표 선·사진·표 3×4·그룹·글머리·노트)를
+  툴바 버튼과 **드래그&드롭** 두 경로로 Import
+- **되돌리기** — Import 직후 `Ctrl+Z`로 이전 덱 복구, **잘못된 파일**은 덱을 건드리지 않고 오류 토스트
+- **MCP** — `initialize`/`tools/list`(12개)/각 도구 호출, `export_pptx` 결과를 `verify_pptx`로 구조 검증,
+  `import_pptx`로 되가져와 표·차트·노트 재확인, 없는 덱·알 수 없는 도구의 JSON-RPC 오류 처리, HTTP `POST /mcp`·`GET /health`
 
 검증 항목(1차 확장):
 
@@ -139,6 +214,10 @@ figdeck/                  # 저장소 이름은 xynxppt
 ├─ index.html             # 루트 — ./web/으로 바로 이동 (GitHub Pages 엔트리)
 ├─ serve.py               # 로컬 서버 (web/ 서빙, 캐시 없음)
 ├─ sample-deck.pptx       # 데모 덱을 실제로 내보낸 결과물
+├─ local/
+│  ├─ deck.py             # .figdeck.json 모델 + 네이티브 .pptx 내보내기/불러오기 (python-pptx)
+│  ├─ mcp_server.py       # MCP 서버 (stdio JSON-RPC) + 도구 12종
+│  └─ server.py           # MCP HTTP 서버 (POST /mcp, 기본 포트 4790)
 ├─ web/
 │  ├─ index.html          # 툴바 · 사이드바 · 인스펙터 · 노트바 · 발표/Drive 모달 마크업
 │  ├─ manifest.webmanifest
@@ -154,10 +233,12 @@ figdeck/                  # 저장소 이름은 xynxppt
 │  ├─ js/inspector.js     # 인스펙터 바인딩(채우기·그라데이션·섀도·표·차트), 정렬
 │  ├─ js/raster.js        # 슬라이드 → canvas(PNG) / JPEG 페이지 PDF 생성
 │  ├─ js/exporter.js      # PptxGenJS 매핑 + OOXML 후처리(그룹·그라데이션) + JSON
+│  ├─ js/importer.js      # .pptx → 문서 모델 (JSZip + DOMParser, OOXML 직접 파싱)
 │  ├─ js/gdrive.js        # GIS 로그인 + Drive v3 백업/복원 + 모달 UI
-│  ├─ js/app.js           # 툴바·단축키·발표 모드·레이아웃 메뉴·window.FigDeck API
-│  └─ vendor/pptxgen.bundle.js
-├─ tests/                 # E2E(46), 내보내기 검증, PPTX 구조 검사, 스크린샷·아이콘 생성
+│  ├─ js/app.js           # 툴바·단축키·발표 모드·레이아웃 메뉴·드래그&드롭·window.FigDeck API
+│  ├─ vendor/pptxgen.bundle.js
+│  └─ vendor/jszip.min.js # 오프라인용 로컬 번들 (CDN 미사용)
+├─ tests/                 # E2E(53), 내보내기 검증, MCP, PPTX 구조 검사, 스크린샷·아이콘·외부덱 생성
 ├─ screenshots/
 └─ docs/PRD.md, docs/ARCHITECTURE.md
 ```
@@ -174,6 +255,13 @@ figdeck/                  # 저장소 이름은 xynxppt
 - PptxGenJS가 지원하지 않는 두 가지(그룹, 그라데이션)는 내보낸 뒤 **OOXML 후처리 패스**(DOM 파서 + JSZip)로
   `<p:grpSp>`/`<a:gradFill>`을 주입합니다. 도형은 `objectName="fd-<id>"`로 표식해 찾습니다.
 - PDF는 서드파티 없이 직접 만듭니다: 슬라이드를 JPEG로 렌더해 `/DCTDecode` 이미지 XObject 1장/페이지로 넣습니다.
+- `.pptx` Import는 PptxGenJS로 다시 열지 않고 **OOXML을 직접 해석**합니다(`JSZip` + `DOMParser`).
+  네임스페이스 프리픽스에 의존하지 않고 `localName`으로 매칭하며, `p:xfrm`이 없는 플레이스홀더는
+  슬라이드 레이아웃 → 마스터 순으로 좌표를 상속받아 옵니다. 그룹은 `chOff/chExt` 비율로 자식 좌표를 환산하고,
+  차트는 `c:barChart|c:lineChart|c:pieChart` 계열의 `strCache/numCache`에서 라벨·값을 복원합니다.
+  내보낼 때 쓴 `fd-<id>` 이름은 편집용으로 되살리지 않고 내용 기반 이름으로 다시 붙입니다.
+- MCP 서버는 표준 라이브러리 + `python-pptx`만 씁니다. stdio는 줄 단위 JSON-RPC(LSP식 `Content-Length`도 허용),
+  HTTP는 `POST /mcp`에 `application/json`으로 응답합니다. 덱 파일은 웹 에디터와 같은 스키마입니다.
 
 ## 알려진 한계
 
@@ -183,3 +271,7 @@ figdeck/                  # 저장소 이름은 xynxppt
 - 발표자 노트는 슬라이드 단위 텍스트만 지원합니다.
 - 회전된 요소의 리사이즈는 축 정렬 기준으로 계산합니다(피그마와 동일한 단순화).
 - Drive 토큰은 브라우저 세션 만료 전까지만 유지되며 refresh token은 쓰지 않습니다(다시 연결).
+- `.pptx` Import는 **보이는 것을 복원**하는 데 집중합니다. 한 문단 안의 부분 서식(일부 글자만 굵게/색)은
+  첫 런 스타일로 단순화되고, 표 열 너비·행 높이는 균등으로 펴지며, SmartArt·애니메이션·전환은 무시됩니다.
+  프리셋 도형 외 모양(화살표·쉐브론·프리스폼 등)은 사각형으로 근사합니다.
+- MCP `export_pptx`는 그룹을 **자식 위치를 유지한 채 평탄화**합니다(그룹 개체 자체는 내보내지 않음).

@@ -191,6 +191,21 @@ def main():
         page.screenshot(path=os.path.join(SHOTS, "10-layout.png"))
         print("10-layout.png")
 
+        # 11 — .pptx import: an existing deck opened through the toolbar
+        page2 = browser.new_context(viewport={"width": 1600, "height": 1000},
+                                    device_scale_factor=2).new_page()
+        page2.goto(f"http://127.0.0.1:{PORT}/index.html")
+        page2.wait_for_selector("body[data-ready='1']")
+        page2.wait_for_timeout(500)
+        page2.set_input_files("[data-testid=file-open-pptx]", os.path.join(ROOT, "sample-deck.pptx"))
+        page2.wait_for_function("() => FigDeck.getDoc().slides[0].notes.length > 0", timeout=30000)
+        page2.wait_for_timeout(3400)          # let the import toast fade before the shot
+        page2.evaluate("FigDeck.toggleNotes(true)")
+        page2.wait_for_timeout(400)
+        page2.screenshot(path=os.path.join(SHOTS, "11-pptx-import.png"))
+        print("11-pptx-import.png")
+        page2.context.close()
+
         browser.close()
     httpd.shutdown()
 

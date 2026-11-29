@@ -106,6 +106,15 @@
       });
       e.target.value = '';
     });
+    var openPptx = document.getElementById('file-open-pptx');
+    if (openPptx) {
+      openPptx.addEventListener('change', function (e) {
+        var f = e.target.files && e.target.files[0];
+        if (!f) return;
+        importFile(f);
+        e.target.value = '';
+      });
+    }
     document.getElementById('btn-present').addEventListener('click', function () { openPresent(); });
     document.getElementById('btn-export').addEventListener('click', function () {
       var btn = this;
@@ -185,6 +194,64 @@
         FD.model.setTransition(FD.state.currentSlideId, trans.value);
       });
     }
+  }
+
+  /* ───────────── .pptx / .json open (toolbar + drag & drop) ───────────── */
+  function importFile(file) {
+    return FD.importer.openFile(file).then(function (res) {
+      FD.view.render();
+      FD.view.fit();
+      return res;
+    }).catch(function (err) {
+      console.error(err);
+      FD.toast((err && err.message) || '불러오기 실패', true);
+      return null;
+    });
+  }
+
+  function bindDrop() {
+    var hint = document.getElementById('drop-hint');
+    var depth = 0;
+    function show(on) {
+      if (!hint) return;
+      hint.hidden = !on;
+    }
+    function hasFiles(e) {
+      var dt = e.dataTransfer;
+      if (!dt) return false;
+      if (dt.types && Array.prototype.indexOf.call(dt.types, 'Files') >= 0) return true;
+      return !!(dt.files && dt.files.length);
+    }
+    window.addEventListener('dragenter', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth++;
+      show(true);
+    });
+    window.addEventListener('dragover', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    });
+    window.addEventListener('dragleave', function (e) {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (!depth) show(false);
+    });
+    window.addEventListener('drop', function (e) {
+      var dt = e.dataTransfer;
+      if (!dt || !dt.files || !dt.files.length) return;
+      e.preventDefault();
+      depth = 0;
+      show(false);
+      var file = dt.files[0];
+      var name = String(file.name || '').toLowerCase();
+      if (!/\.(pptx|json)$/.test(name)) {
+        FD.toast('.pptx 또는 .json 파일을 놓아 주세요', true);
+        return;
+      }
+      importFile(file);
+    });
   }
 
   function insertImage(src) {
@@ -490,6 +557,7 @@
       bindZoom();
       bindPresent();
       bindPaste();
+      bindDrop();
 
       FD.view.zoom = FD.view.fitZoom();
       FD.view.render();
@@ -513,7 +581,7 @@
 
       /* expose a small API for automation / tests */
       window.FigDeck = {
-        version: '2.0.0',
+        version: '2.1.0',
         getDoc: function () { return FD.clone(FD.model.doc); },
         getState: function () {
           return {
@@ -536,6 +604,22 @@
         exportPng: function (which) { return FD.exporter.exportPng(which); },
         exportPdf: function () { return FD.exporter.exportPdf(); },
         buildPptxBlob: function () { return FD.exporter.buildBlob(); },
+        importPptxBase64: function (b64, name) {
+          return FD.importer.importBase64AndApply(b64, name).then(function (res) {
+            FD.view.render();
+            FD.view.fit();
+            return { slides: res.doc.slides.length, stats: res.stats, title: res.doc.title, aspect: res.doc.aspect };
+          });
+        },
+        importPptxArrayBuffer: function (buf, name) {
+          return FD.importer.importArrayBuffer(buf, name).then(function (res) {
+            FD.importer.applyDoc(res.doc);
+            FD.view.render();
+            FD.view.fit();
+            return { slides: res.doc.slides.length, stats: res.stats };
+          });
+        },
+        statsLine: FD.importer.statsLine,
         loadJsonText: function (t) { return FD.exporter.loadJsonText(t); },
         addSlide: function (preset) { return FD.model.addSlide(FD.state.currentSlideId, preset).id; },
         addElement: function (type, patch) {

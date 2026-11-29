@@ -548,3 +548,18 @@ body:has(#notes-bar.open) .view-hint{opacity:0}
 .drive-row .d-meta{font-size:9.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .drive-empty{font-size:10.5px;color:var(--muted);padding:8px 2px;line-height:1.6}
 .drive-empty.err{color:#ffb3ba}
+
+/* .pptx / .json drag & drop */
+.drop-hint{
+  position:absolute;inset:0;z-index:60;display:grid;place-items:center;
+  background:rgba(9,11,17,.72);backdrop-filter:blur(2px);pointer-events:none;
+}
+.drop-hint[hidden]{display:none}
+.drop-card{
+  display:flex;flex-direction:column;align-items:center;gap:8px;padding:26px 34px;
+  border:1.5px dashed rgba(126,104,255,.75);border-radius:16px;background:rgba(22,25,36,.92);
+  box-shadow:0 24px 70px rgba(0,0,0,.5);text-align:center;
+}
+.drop-card svg{width:30px;height:30px;color:var(--accent-2)}
+.drop-card b{font-size:13px;font-weight:650;color:var(--text)}
+.drop-card i{font-style:normal;font-size:10.5px;color:var(--muted)}

@@ -7,7 +7,8 @@
 
 ```
 index.html
-  ├─ vendor/pptxgen.bundle.js   PptxGenJS 3.12.0 + JSZip (오프라인 번들)
+  ├─ vendor/jszip.min.js        JSZip 3.10.1 (오프라인 번들, Import/후처리용)
+  ├─ vendor/pptxgen.bundle.js   PptxGenJS 3.12.0 (오프라인 번들)
   ├─ js/util.js                 아이콘·색·도형 경로·다운로드·토스트
   ├─ js/store.js                IndexedDB(xynxppt-db) + localStorage v1 마이그레이션·폴백
   ├─ js/chart.js                차트 지오메트리 → SVG 미리보기 / canvas 페인터 / pptx 데이터
@@ -17,8 +18,18 @@ index.html
   ├─ js/interact.js             포인터 상태머신(선택·이동·리사이즈·다중리사이즈·회전·생성·스냅·셀/도형 텍스트 편집)
   ├─ js/raster.js               슬라이드 → canvas(PNG) / JPEG 페이지 PDF 직접 생성
   ├─ js/exporter.js             PptxGenJS 매핑 + OOXML 후처리(그룹·그라데이션) + JSON
+  ├─ js/importer.js             .pptx(OOXML) → 문서 모델 (JSZip + DOMParser, 레이아웃 좌표 상속)
   ├─ js/gdrive.js               Google Identity Services + Drive v3 백업/복원 + 모달
-  └─ js/app.js                  툴바·단축키·발표 모드·레이아웃 메뉴·붙여넣기·window.FigDeck API
+  └─ js/app.js                  툴바·단축키·발표 모드·레이아웃 메뉴·붙여넣기·드래그&드롭·window.FigDeck API
+```
+
+`local/`은 같은 JSON 스키마를 쓰는 Python 도구 모음입니다(에디터와 분리 실행).
+
+```
+local/
+  ├─ deck.py        .figdeck.json 모델 + 네이티브 .pptx export/import (python-pptx)
+  ├─ mcp_server.py  MCP stdio 서버 (JSON-RPC 2.0, 도구 12종)
+  └─ server.py      MCP HTTP 서버 (POST /mcp, 기본 4790)
 ```
 
 `manifest.webmanifest` + `sw.js` + `icons/`로 PWA(설치·오프라인 앱 셸)를 제공합니다.

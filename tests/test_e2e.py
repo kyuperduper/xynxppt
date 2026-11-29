@@ -7,6 +7,7 @@ DOM and the document model exposed as window.FigDeck.
 Run:  python3 tests/test_e2e.py [--headed] [--only name]
 """
 import argparse
+import base64
 import functools
 import http.server
 import json
@@ -552,12 +553,16 @@ def export_pptx_download(page):
 
 @test
 def offline_bundle(page):
-    """PptxGenJS가 로컬 번들로 로드된다(CDN 미사용)."""
+    """PptxGenJS와 JSZip이 로컬 번들로 로드된다(CDN 미사용)."""
     assert_eq(page.evaluate("typeof window.PptxGenJS"), "function", "PptxGenJS global")
+    assert_eq(page.evaluate("typeof window.JSZip"), "function", "JSZip global")
     html = page.content()
     assert_true("cdn" not in html.lower(), "no cdn reference in html")
     assert_true(page.evaluate("!!document.querySelector('script[src=\"vendor/pptxgen.bundle.js\"]')"),
                 "vendor bundle tag")
+    assert_true(page.evaluate("!!document.querySelector('script[src=\"vendor/jszip.min.js\"]')"),
+                "local jszip tag")
+    assert_true(page.evaluate("fetch('vendor/jszip.min.js').then(r => r.ok)"), "jszip served locally")
 
 
 
@@ -1092,6 +1097,8 @@ def pwa_manifest_and_service_worker(page):
         return out;
     }""")
     assert_true(any("pptxgen.bundle.js" in u for u in urls), "bundle cached")
+    assert_true(any("jszip.min.js" in u for u in urls), "jszip cached")
+    assert_true(any("importer.js" in u for u in urls), "importer cached")
     assert_true(any(u.endswith("/index.html") or u.endswith("/") for u in urls), "app shell cached")
 
 
@@ -1291,6 +1298,333 @@ def group_cross_slide_drag(page):
     assert_true(all(e.get("w", 0) > 0 for e in moved["children"]), "children keep geometry")
     page.keyboard.press("g")
     page.wait_for_timeout(300)
+
+
+# ─────────────────────────── 2차 확장 (.pptx Import) ───────────────────────────
+
+SAMPLE_PPTX = os.path.join(ROOT, "sample-deck.pptx")
+
+
+def tiny_png_data_url():
+    """A 60×40 solid PNG as a data URL (no Pillow needed)."""
+    import struct
+    import zlib
+    w, h, rgb = 60, 40, (40, 120, 220)
+    rows = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data +
+                struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    png = (b"\x89PNG\r\n\x1a\n" +
+           chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+           chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+    return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
+def rich_doc():
+    """A deck that exercises every importer path after a real .pptx export."""
+    return {
+        "app": "figdeck", "version": 2, "title": "Round Trip", "aspect": "16:9",
+        "slideW": 1280, "slideH": 720,
+        "slides": [{
+            "id": "sl_rt1", "name": "복원 확인", "background": "#101828",
+            "notes": "라운드트립 노트입니다.", "transition": "none",
+            "elements": [
+                {"id": "el_rt_title", "type": "text", "name": "제목", "x": 70, "y": 50, "w": 640, "h": 100,
+                 "text": "라운드트립\n두 번째 줄", "fontSize": 40, "fontWeight": 700,
+                 "color": "#F5F7FF", "lineHeight": 1.2},
+                {"id": "el_rt_grad", "type": "rect", "name": "그라데이션", "x": 70, "y": 180, "w": 300, "h": 160,
+                 "fillType": "gradient", "gradient": {"from": "#6E5BFF", "to": "#2FBF8F", "angle": 45},
+                 "radius": 18, "stroke": "#F5F7FF", "strokeWidth": 2},
+                {"id": "el_rt_ell", "type": "ellipse", "name": "반투명 원", "x": 410, "y": 180, "w": 150, "h": 150,
+                 "fill": "#FF8A3D", "opacity": 0.6, "rotation": 12},
+                {"id": "el_rt_star", "type": "rect", "shape": "star", "name": "별", "x": 600, "y": 180, "w": 120, "h": 120,
+                 "fill": "#F2C025", "radius": 0},
+                {"id": "el_rt_line", "type": "line", "name": "화살표", "x": 70, "y": 400, "w": 400, "h": 2,
+                 "stroke": "#6E5BFF", "strokeWidth": 4, "arrow": True},
+                {"id": "el_rt_img", "type": "image", "name": "사진", "x": 760, "y": 180, "w": 180, "h": 120,
+                 "src": tiny_png_data_url()},
+                {"id": "el_rt_table", "type": "table", "name": "표", "x": 70, "y": 460, "w": 520, "h": 160,
+                 "rows": 2, "cols": 3, "headerRow": True, "headerFill": "#EEF1FF", "fontSize": 18,
+                 "cells": [[{"text": "구분"}, {"text": "A"}, {"text": "B"}],
+                           [{"text": "값"}, {"text": "1"}, {"text": "2"}]]},
+                {"id": "el_rt_chart", "type": "chart", "name": "차트", "x": 660, "y": 430, "w": 540, "h": 260,
+                 "chartType": "bar", "labels": ["1월", "2월", "3월"], "values": [10, 20, 30],
+                 "chartTitle": "분기 실적", "seriesName": "매출"},
+                {"id": "el_rt_group", "type": "group", "name": "그룹", "x": 760, "y": 60, "w": 220, "h": 90,
+                 "children": [
+                     {"id": "el_rt_g1", "type": "rect", "x": 0, "y": 0, "w": 220, "h": 90, "fill": "#1B2130", "radius": 12},
+                     {"id": "el_rt_g2", "type": "text", "x": 16, "y": 26, "w": 190, "h": 40,
+                      "text": "그룹 텍스트", "fontSize": 22, "color": "#C9D2E3"}]}
+            ]
+        }]
+    }
+
+
+@test
+def pptx_import_toolbar_open(page):
+    """.pptx 열기 버튼으로 기존 발표자료를 불러오면 슬라이드·도형·텍스트·노트가 복원된다."""
+    assert_eq(page.locator("[data-testid=btn-open-pptx]").count(), 1, "open .pptx button")
+    assert_true(os.path.exists(SAMPLE_PPTX), "sample deck present")
+    page.set_input_files("[data-testid=file-open-pptx]", SAMPLE_PPTX)
+    page.wait_for_function("() => FigDeck.getDoc().slides[0].notes.length > 0", timeout=30000)
+    page.wait_for_timeout(300)
+
+    d = doc(page)
+    assert_eq(len(d["slides"]), 3, "slide count")
+    assert_eq((d["slideW"], d["slideH"]), (1280, 720), "16:9 size")
+    assert_eq(d["aspect"], "16:9", "aspect")
+    assert_eq(d["title"], "Product Deck", "title from core props")
+    assert_eq(d["slides"][0]["background"], "#0E1117", "slide background")
+    assert_true("커버 슬라이드" in d["slides"][0]["notes"], d["slides"][0]["notes"][:40])
+    assert_true("가장 높습니다" in d["slides"][2]["notes"], "slide 3 notes")
+
+    texts = " ".join(e.get("text") or "" for s in d["slides"] for e in s["elements"])
+    assert_true("슬라이드를" in texts, "headline text")
+    assert_true("네이티브 .pptx로 그대로 내보내는" in texts, "subtitle text")
+
+    types = [e["type"] for s in d["slides"] for e in s["elements"]]
+    assert_true(types.count("ellipse") >= 2, f"ellipses {types}")
+    assert_true("line" in types, "axis line")
+    assert_true(all(e["x"] >= 0 and e["y"] >= 0 for s in d["slides"] for e in s["elements"]), "coords positive")
+    first_text = d["slides"][0]["elements"][1]
+    assert_close(first_text["fontSize"], 17, 1.5, "font size px from pt")
+    assert_eq(first_text["color"], "#8F7DFF", "run colour")
+
+    assert_eq(page.locator("#stage .slide-canvas").count(), 1, "canvas rendered")
+    assert_true(page.locator("#toast").is_visible(), "toast summary")
+    assert_true("sample-deck.pptx" in page.locator("#toast").inner_text(), page.locator("#toast").inner_text())
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def pptx_import_round_trip(page):
+    """XynxPPT가 내보낸 .pptx를 다시 Import해도 모든 요소가 살아 있다."""
+    page.evaluate("t => FigDeck.loadJsonText(t)", json.dumps(rich_doc()))
+    page.wait_for_timeout(300)
+    data_url = page.evaluate("""async () => {
+        const blob = await FigDeck.buildPptxBlob();
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        return btoa(bin);
+    }""")
+    path = os.path.join(OUT, "roundtrip-source.pptx")
+    with open(path, "wb") as f:
+        f.write(base64.b64decode(data_url))
+    assert_true(os.path.getsize(path) > 10000, "exported blob has content")
+
+    stats = page.evaluate("(b) => FigDeck.importPptxBase64(b, 'roundtrip-source.pptx')", data_url)
+    page.wait_for_timeout(300)
+    assert_eq(stats["slides"], 1, "one slide back")
+
+    d = doc(page)
+    slide = d["slides"][0]
+    assert_eq(slide["background"], "#101828", "background kept")
+    assert_true("라운드트립 노트" in slide["notes"], slide["notes"])
+
+    by_id = {}
+    for el in slide["elements"]:
+        by_id.setdefault(el["type"], []).append(el)
+    texts = " ".join(el.get("text") or "" for el in slide["elements"])
+    assert_true("라운드트립" in texts and "두 번째 줄" in texts, texts[:80])
+
+    grads = [el for el in slide["elements"] if el.get("fillType") == "gradient"]
+    assert_eq(len(grads), 1, "gradient element")
+    assert_eq(grads[0]["gradient"]["from"], "#6E5BFF", "gradient from")
+    assert_eq(grads[0]["gradient"]["to"], "#2FBF8F", "gradient to")
+    assert_close(grads[0]["gradient"]["angle"], 45, 1, "gradient angle")
+    assert_close(grads[0]["radius"], 18, 1.5, "round rect radius")
+
+    ellipses = by_id.get("ellipse", [])
+    assert_eq(len(ellipses), 1, "ellipse kept")
+    assert_close(ellipses[0]["opacity"], 0.6, 0.02, "transparency")
+    assert_close(ellipses[0]["rotation"], 12, 0.5, "rotation")
+
+    stars = [el for el in slide["elements"] if el.get("shape") == "star"]
+    assert_eq(len(stars), 1, "star shape")
+
+    lines = by_id.get("line", [])
+    assert_eq(len(lines), 1, "line kept")
+    assert_true(lines[0]["arrow"], "arrow head")
+
+    images = by_id.get("image", [])
+    assert_eq(len(images), 1, "image kept")
+    assert_true(images[0]["src"].startswith("data:image/png;base64,"), images[0]["src"][:32])
+    assert_close(images[0]["w"], 180, 2, "image width")
+
+    tables = by_id.get("table", [])
+    assert_eq(len(tables), 1, "table kept")
+    assert_eq((tables[0]["rows"], tables[0]["cols"]), (2, 3), "table size")
+    assert_eq(tables[0]["cells"][0][0]["text"], "구분", "header cell")
+    assert_eq(tables[0]["cells"][1][2]["text"], "2", "body cell")
+    assert_true(tables[0]["headerRow"], "header row flagged")
+
+    charts = by_id.get("chart", [])
+    assert_eq(len(charts), 1, "chart kept")
+    assert_eq(charts[0]["chartType"], "bar", "chart type")
+    assert_eq(charts[0]["values"], [10, 20, 30], "chart values")
+    assert_eq(charts[0]["chartTitle"], "분기 실적", "chart title")
+
+    groups = by_id.get("group", [])
+    assert_eq(len(groups), 1, "group kept")
+    assert_eq(len(groups[0]["children"]), 2, "group children")
+    assert_true(any(c.get("text") == "그룹 텍스트" for c in groups[0]["children"]), "group child text")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def pptx_import_external_python_pptx(page):
+    """python-pptx로 만든 외부 .pptx도 브라우저에서 바로 불러온다."""
+    import make_external_pptx
+    path = os.path.join(OUT, "external-deck.pptx")
+    make_external_pptx.build(path)
+    page.set_input_files("[data-testid=file-open-pptx]", path)
+    page.wait_for_function("() => FigDeck.getDoc().aspect === '4:3'", timeout=30000)
+    page.wait_for_timeout(300)
+
+    d = doc(page)
+    assert_eq(len(d["slides"]), 3, "slide count")
+    assert_eq(d["aspect"], "4:3", "4:3 detected")
+    assert_eq((d["slideW"], d["slideH"]), (960, 720), "4:3 canvas")
+    assert_eq(d["slides"][0]["background"], "#F4F6FB", "slide background")
+    assert_true("외부 파일 노트" in d["slides"][1]["notes"], d["slides"][1]["notes"][:40])
+
+    els = [e for s in d["slides"] for e in s["elements"]]
+    texts = " ".join(e.get("text") or "" for e in els)
+    assert_true("External Deck" in texts, texts[:80])
+    assert_true("그라데이션 카드" in texts, "shape text")
+
+    tables = [e for e in els if e["type"] == "table"]
+    assert_eq(len(tables), 1, "table restored")
+    assert_eq((tables[0]["rows"], tables[0]["cols"]), (3, 4), "table 3x4")
+    assert_eq(tables[0]["cells"][0][3]["text"], "3분기", "table header cell")
+    assert_true(tables[0]["headerRow"], "header row")
+
+    images = [e for e in els if e["type"] == "image"]
+    assert_eq(len(images), 1, "picture restored")
+    assert_true(images[0]["src"].startswith("data:image/png;base64,"), "picture bytes")
+
+    groups = [e for e in els if e["type"] == "group"]
+    assert_eq(len(groups), 1, "group restored")
+    assert_eq(len(groups[0]["children"]), 2, "group children")
+
+    grads = [e for e in els if e.get("fillType") == "gradient"]
+    assert_true(grads, "gradient fill")
+    rotated = [e for e in els if abs(e.get("rotation") or 0) > 1]
+    assert_true(rotated, "rotated shape")
+    bullets = [e for e in els if e.get("bullet")]
+    assert_true(bullets and "\n" in bullets[0]["text"], "bullet lines")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def pptx_import_drag_and_drop(page):
+    """창에 .pptx를 떨어뜨려도 같은 가져오기가 동작한다."""
+    import make_external_pptx
+    path = os.path.join(OUT, "external-deck.pptx")
+    make_external_pptx.build(path)
+    b64 = base64.b64encode(open(path, "rb").read()).decode()
+
+    page.evaluate("""async (b64) => {
+        const bin = atob(b64);
+        const u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        const file = new File([u8], 'dropped.pptx',
+            {type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation'});
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        window.dispatchEvent(new DragEvent('dragenter', {dataTransfer: dt, bubbles: true, cancelable: true}));
+        window.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true}));
+    }""", b64)
+    page.wait_for_function("() => FigDeck.getDoc().aspect === '4:3'", timeout=30000)
+    d = doc(page)
+    assert_eq(len(d["slides"]), 3, "dropped deck slides")
+    assert_true(any("External Deck" == (e.get("text") or "") for e in d["slides"][0]["elements"]), "dropped text")
+    assert_true(page.locator("#drop-hint").is_hidden(), "drop hint hidden again")
+
+
+@test
+def pptx_import_is_undoable(page):
+    """불러오기는 한 단계 되돌리기로 원래 덱을 복구한다."""
+    before = doc(page)
+    assert_eq(len(before["slides"]), 3, "demo deck first")
+    import make_external_pptx
+    path = os.path.join(OUT, "external-deck.pptx")
+    make_external_pptx.build(path)
+    page.set_input_files("[data-testid=file-open-pptx]", path)
+    page.wait_for_function("() => FigDeck.getDoc().aspect === '4:3'", timeout=30000)
+    page.keyboard.press("Control+z")
+    page.wait_for_timeout(400)
+    d = doc(page)
+    assert_eq(d["aspect"], "16:9", "aspect restored")
+    assert_eq(d["title"], before["title"], "title restored")
+    assert_eq([s["id"] for s in d["slides"]], [s["id"] for s in before["slides"]], "same slides")
+
+
+@test
+def pptx_import_rejects_wrong_file(page):
+    """.pptx/.json이 아닌 파일은 조용히 거절하고 덱을 건드리지 않는다."""
+    path = os.path.join(OUT, "not-a-deck.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("hello")
+    before = doc(page)
+    page.set_input_files("[data-testid=file-open-pptx]", path)
+    page.wait_for_timeout(700)
+    d = doc(page)
+    assert_eq(len(d["slides"]), len(before["slides"]), "deck untouched")
+    assert_true(page.locator("#toast.err").count() == 1, "error toast")
+    assert_true("pptx" in page.locator("#toast").inner_text().lower(), page.locator("#toast").inner_text())
+
+    broken = os.path.join(OUT, "broken.pptx")
+    with open(broken, "wb") as f:
+        f.write(b"this is not a zip archive")
+    page.set_input_files("[data-testid=file-open-pptx]", broken)
+    page.wait_for_timeout(800)
+    d = doc(page)
+    assert_eq(len(d["slides"]), len(before["slides"]), "deck untouched after broken file")
+    assert_true("열 수 없습니다" in page.locator("#toast").inner_text(), page.locator("#toast").inner_text())
+
+
+@test
+def mcp_deck_opens_in_editor(page):
+    """MCP(local/deck.py)가 만든 덱이 웹 에디터에서 그대로 열리고, 그 .pptx도 되돌아온다."""
+    sys.path.insert(0, os.path.join(ROOT, "local"))
+    import deck as decklib
+
+    deck = decklib.create_doc("MCP Deck", "4:3")
+    slide = deck["slides"][0]
+    slide["elements"].append(decklib.new_element(
+        "text", x=60, y=50, w=560, h=80, text="MCP에서 만든 텍스트", fontSize=36, fontWeight=700))
+    slide["elements"].append(decklib.new_element(
+        "rect", x=60, y=170, w=220, h=120, fill="#6E5BFF", radius=16))
+    slide["elements"].append(decklib.new_element(
+        "table", x=60, y=330, rows=2, cols=2,
+        cells=[[{"text": "A"}, {"text": "B"}], [{"text": "1"}, {"text": "2"}]]))
+    slide["notes"] = "MCP 노트입니다."
+
+    json_path = os.path.join(OUT, "mcp-deck.figdeck.json")
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(deck, f, ensure_ascii=False)
+    page.set_input_files("#file-load-json", json_path)
+    page.wait_for_function("() => FigDeck.getDoc().title === 'MCP Deck'", timeout=20000)
+    d = doc(page)
+    assert_eq(d["aspect"], "4:3", "MCP deck aspect")
+    assert_eq(len(d["slides"][0]["elements"]), 3, "MCP deck elements")
+    assert_true(any(e["type"] == "table" and e["rows"] == 2 for e in d["slides"][0]["elements"]), "table")
+    assert_eq(d["slides"][0]["notes"], "MCP 노트입니다.", "notes")
+
+    pptx_path = os.path.join(OUT, "mcp-deck.pptx")
+    decklib.export_pptx(decklib.normalize_doc(deck), pptx_path)
+    page.set_input_files("[data-testid=file-open-pptx]", pptx_path)
+    page.wait_for_function("() => FigDeck.getDoc().slides[0].notes === 'MCP 노트입니다.'", timeout=30000)
+    d2 = doc(page)
+    assert_eq(d2["aspect"], "4:3", "exported 4:3")
+    texts = [e.get("text") for e in d2["slides"][0]["elements"]]
+    assert_true("MCP에서 만든 텍스트" in texts, str(texts))
+    assert_true(any(e["type"] == "table" and e["cells"][1][1]["text"] == "2"
+                    for e in d2["slides"][0]["elements"]), "table cell round trip")
 
 
 # ─────────────────────────── runner ───────────────────────────
