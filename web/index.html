@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>XynxPPT — 피그마식 PPTX 슬라이드 에디터</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ─────────────── Top bar ─────────────── -->
+  <header id="topbar">
+    <div class="tb-group tb-brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+          <rect x="3" y="3.5" width="12" height="9" rx="1.5"/>
+          <rect x="9" y="11.5" width="12" height="9" rx="1.5" fill="var(--panel)"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <span class="brand-name">XynxPPT</span>
+        <input id="doc-title" class="doc-title" value="Untitled deck" spellcheck="false" aria-label="프레젠테이션 이름">
+      </div>
+    </div>
+
+    <div class="tb-group tb-tools" role="toolbar" aria-label="도구">
+      <button class="tool" data-tool="select" data-testid="tool-select" title="선택 (V)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3.5 18 11l-5.6 1.3L10.4 19z"/></svg>
+      </button>
+      <span class="tb-sep"></span>
+      <button class="tool" data-tool="rect" data-testid="tool-rect" title="사각형 (R)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="5" width="17" height="14" rx="2"/></svg>
+      </button>
+      <button class="tool" data-tool="ellipse" data-testid="tool-ellipse" title="원 (O)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.2"/></svg>
+      </button>
+      <button class="tool" data-tool="line" data-testid="tool-line" title="선 / 화살표 (L)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 19 18 6"/><path d="M12.5 6H18v5.5"/></svg>
+      </button>
+      <button class="tool" data-tool="text" data-testid="tool-text" title="텍스트 (T)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 5.5h14M12 5.5V19M9 19h6"/></svg>
+      </button>
+      <button class="tool" data-tool="image" data-testid="tool-image" title="이미지 추가">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.4 4 3.2 2.6-2.1L20 17"/></svg>
+      </button>
+      <input id="image-input" type="file" accept="image/*" hidden>
+    </div>
+
+    <div class="tb-group tb-right">
+      <div class="seg" role="group" aria-label="뷰 전환">
+        <button class="seg-btn" data-testid="view-focus" data-view="focus" title="포커스 뷰 (G)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="5.5" width="16" height="13" rx="1.6"/></svg>
+          <span>포커스</span>
+        </button>
+        <button class="seg-btn" data-testid="view-grid" data-view="grid" title="그리드 뷰 (G)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7.5" height="7" rx="1.3"/><rect x="13" y="3.5" width="7.5" height="7" rx="1.3"/><rect x="3.5" y="13.5" width="7.5" height="7" rx="1.3"/><rect x="13" y="13.5" width="7.5" height="7" rx="1.3"/></svg>
+          <span>그리드</span>
+        </button>
+      </div>
+
+      <div class="seg seg-aspect" role="group" aria-label="슬라이드 비율">
+        <button class="seg-btn" data-testid="aspect-16-9" data-aspect="16:9" title="16:9">16:9</button>
+        <button class="seg-btn" data-testid="aspect-4-3" data-aspect="4:3" title="4:3">4:3</button>
+      </div>
+
+      <span class="tb-sep"></span>
+
+      <button class="icon-btn" id="btn-save-json" data-testid="btn-save-json" title="JSON으로 저장">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M5 4.5h10.5L19 8v11.5H5z"/><path d="M8.5 4.5v5h6v-5"/><path d="M8.5 19.5v-5h7v5"/></svg>
+      </button>
+      <label class="icon-btn" for="file-load-json" data-testid="btn-load-json" title="JSON 불러오기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3.5 6.5h6l2 2.5h9v9.5h-17z"/><path d="M12 12.5v4.5M9.8 14.7 12 12.5l2.2 2.2"/></svg>
+      </label>
+      <input id="file-load-json" type="file" accept="application/json,.json" hidden>
+
+      <button class="icon-btn" id="btn-present" data-testid="btn-present" title="발표 모드 (P)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M8 4.8 19 12 8 19.2z"/></svg>
+      </button>
+
+      <button class="btn-primary" id="btn-export" data-testid="btn-export" title="PowerPoint(.pptx)로 내보내기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.8v10.4"/><path d="M8.2 10.6 12 14.4l3.8-3.8"/><path d="M4.5 16.5v3h15v-3"/></svg>
+        <span>.pptx 내보내기</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ─────────────── Main ─────────────── -->
+  <div id="main">
+
+    <!-- Left sidebar -->
+    <aside id="left" class="sidebar">
+      <div class="side-head">
+        <span>슬라이드</span>
+        <span class="pill" id="slide-count">0</span>
+      </div>
+      <div id="slide-list" class="slide-list" data-testid="slide-list"></div>
+      <div class="side-actions">
+        <button class="mini-btn" id="btn-add-slide" data-testid="btn-add-slide" title="슬라이드 추가">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button class="mini-btn" id="btn-dup-slide" data-testid="btn-dup-slide" title="슬라이드 복제">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="4" width="11" height="11" rx="1.6"/><rect x="9" y="9" width="11" height="11" rx="1.6"/></svg>
+        </button>
+        <button class="mini-btn" id="btn-slide-up" data-testid="btn-slide-up" title="위로 이동">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></svg>
+        </button>
+        <button class="mini-btn" id="btn-slide-down" data-testid="btn-slide-down" title="아래로 이동">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v13M6.5 12.5 12 18l5.5-5.5"/></svg>
+        </button>
+        <button class="mini-btn danger" id="btn-del-slide" data-testid="btn-del-slide" title="슬라이드 삭제">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l1 12.5h8L17 7"/></svg>
+        </button>
+      </div>
+
+      <div class="side-head side-head-layers">
+        <span>레이어</span>
+        <span class="pill" id="layer-count">0</span>
+      </div>
+      <div id="layer-list" class="layer-list" data-testid="layer-list"></div>
+    </aside>
+
+    <!-- Viewport -->
+    <main id="viewport" data-testid="viewport">
+      <div id="focus-wrap">
+        <div id="stage"></div>
+      </div>
+      <div id="grid" hidden></div>
+
+      <div class="zoom-bar">
+        <button class="zoom-btn" id="zoom-out" data-testid="zoom-out" title="축소">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+        </button>
+        <button class="zoom-val" id="zoom-val" data-testid="zoom-val" title="100%로">100%</button>
+        <button class="zoom-btn" id="zoom-in" data-testid="zoom-in" title="확대">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <span class="zoom-sep"></span>
+        <button class="zoom-btn wide" id="zoom-fit" data-testid="zoom-fit" title="화면에 맞추기">맞춤</button>
+      </div>
+
+      <div class="view-hint" id="view-hint">Space+드래그 이동 · Ctrl+휠 확대 · <b>G</b> 그리드 뷰</div>
+    </main>
+
+    <!-- Inspector -->
+    <aside id="right" class="sidebar">
+      <div class="side-head">
+        <span id="insp-title">슬라이드</span>
+      </div>
+      <div id="inspector" class="inspector">
+
+        <!-- Slide section -->
+        <section class="insp-sec" id="sec-slide">
+          <div class="sec-label">슬라이드</div>
+          <div class="row">
+            <label class="fld grow"><span>배경</span>
+              <span class="color-fld">
+                <input type="color" id="slide-bg" data-testid="slide-bg" value="#ffffff">
+                <input type="text" id="slide-bg-hex" class="hex" value="#FFFFFF" spellcheck="false">
+              </span>
+            </label>
+          </div>
+          <div class="row">
+            <label class="fld grow"><span>크기</span><input type="text" id="slide-size" value="1280 × 720" readonly></label>
+          </div>
+          <div class="hint-line">슬라이드를 클릭하면 배경을 바꿀 수 있어요. 요소를 선택하면 속성이 나타납니다.</div>
+        </section>
+
+        <!-- Element sections -->
+        <div id="sec-element" hidden>
+          <section class="insp-sec">
+            <div class="sec-label">위치 · 크기</div>
+            <div class="row row-2">
+              <label class="fld"><span>X</span><input type="number" id="insp-x" data-testid="insp-x" step="1"></label>
+              <label class="fld"><span>Y</span><input type="number" id="insp-y" data-testid="insp-y" step="1"></label>
+              <label class="fld"><span>W</span><input type="number" id="insp-w" data-testid="insp-w" step="1" min="1"></label>
+              <label class="fld"><span>H</span><input type="number" id="insp-h" data-testid="insp-h" step="1" min="1"></label>
+              <label class="fld"><span>회전</span><input type="number" id="insp-rot" data-testid="insp-rot" step="1"></label>
+              <label class="fld"><span>투명도</span><input type="number" id="insp-opacity" data-testid="insp-opacity" step="5" min="0" max="100"></label>
+            </div>
+            <div class="row btns align-btns" data-testid="align-tools">
+              <button class="ic-btn" data-align="left" title="왼쪽 정렬"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4v16"/><rect x="7.5" y="7" width="10" height="4" rx="1"/><rect x="7.5" y="14" width="6" height="4" rx="1"/></svg></button>
+              <button class="ic-btn" data-align="hcenter" title="가운데(수평) 정렬"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v16"/><rect x="6" y="6.5" width="12" height="4" rx="1"/><rect x="8" y="14" width="8" height="4" rx="1"/></svg></button>
+              <button class="ic-btn" data-align="right" title="오른쪽 정렬"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 4v16"/><rect x="6.5" y="7" width="10" height="4" rx="1"/><rect x="10.5" y="14" width="6" height="4" rx="1"/></svg></button>
+              <span class="tb-sep"></span>
+              <button class="ic-btn" data-align="top" title="위쪽 정렬"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4h16"/><rect x="7" y="7.5" width="4" height="10" rx="1"/><rect x="14" y="7.5" width="4" height="6" rx="1"/></svg></button>
+              <button class="ic-btn" data-align="vcenter" title="가운데(수직) 정렬"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 12h16"/><rect x="6.5" y="6" width="4" height="12" rx="1"/><rect x="14" y="8" width="4" height="8" rx="1"/></svg></button>
+              <button class="ic-btn" data-align="bottom" title="아래쪽 정렬"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20h16"/><rect x="7" y="6.5" width="4" height="10" rx="1"/><rect x="14" y="10.5" width="4" height="6" rx="1"/></svg></button>
+            </div>
+          </section>
+
+          <section class="insp-sec" id="sec-fill">
+            <div class="sec-label">채우기</div>
+            <div class="row">
+              <label class="fld grow"><span>색상</span>
+                <span class="color-fld">
+                  <input type="color" id="insp-fill" data-testid="insp-fill" value="#7b61ff">
+                  <input type="text" id="insp-fill-hex" class="hex" value="#7B61FF" spellcheck="false">
+                </span>
+              </label>
+              <label class="fld narrow"><span>모서리</span><input type="number" id="insp-radius" data-testid="insp-radius" step="1" min="0"></label>
+            </div>
+          </section>
+
+          <section class="insp-sec" id="sec-stroke">
+            <div class="sec-label">테두리</div>
+            <div class="row">
+              <label class="fld grow"><span>색상</span>
+                <span class="color-fld">
+                  <input type="color" id="insp-stroke" data-testid="insp-stroke" value="#000000">
+                  <input type="text" id="insp-stroke-hex" class="hex" value="#000000" spellcheck="false">
+                </span>
+              </label>
+              <label class="fld narrow"><span>두께</span><input type="number" id="insp-stroke-w" data-testid="insp-stroke-w" step="0.5" min="0"></label>
+            </div>
+            <div class="row">
+              <label class="chk"><input type="checkbox" id="insp-stroke-on" data-testid="insp-stroke-on"><span>테두리 사용</span></label>
+            </div>
+          </section>
+
+          <section class="insp-sec" id="sec-text">
+            <div class="sec-label">텍스트</div>
+            <div class="row">
+              <label class="fld"><span>내용</span><textarea id="insp-text" data-testid="insp-text" rows="2" spellcheck="false"></textarea></label>
+            </div>
+            <div class="row row-2">
+              <label class="fld"><span>폰트</span>
+                <select id="insp-font" data-testid="insp-font">
+                  <option value="Noto Sans KR">Noto Sans KR</option>
+                  <option value="Pretendard">Pretendard</option>
+                  <option value="Inter">Inter</option>
+                  <option value="Arial">Arial</option>
+                  <option value="Georgia">Georgia</option>
+                </select>
+              </label>
+              <label class="fld"><span>크기</span><input type="number" id="insp-font-size" data-testid="insp-font-size" step="1" min="4"></label>
+            </div>
+            <div class="row">
+              <label class="fld grow"><span>색상</span>
+                <span class="color-fld">
+                  <input type="color" id="insp-text-color" data-testid="insp-text-color" value="#101828">
+                  <input type="text" id="insp-text-color-hex" class="hex" value="#101828" spellcheck="false">
+                </span>
+              </label>
+            </div>
+            <div class="row btns">
+              <button class="ic-btn" id="insp-bold" data-testid="insp-bold" title="굵게"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4.5h6a4 4 0 0 1 0 8H7zM7 12.5h7a3.75 3.75 0 0 1 0 7.5H7z"/></svg></button>
+              <span class="tb-sep"></span>
+              <button class="ic-btn" data-text-align="left" title="왼쪽"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h10M4 18h13"/></svg></button>
+              <button class="ic-btn" data-text-align="center" title="가운데"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M7 12h10M5.5 18h13"/></svg></button>
+              <button class="ic-btn" data-text-align="right" title="오른쪽"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M10 12h10M7 18h13"/></svg></button>
+            </div>
+          </section>
+
+          <section class="insp-sec">
+            <div class="sec-label">순서</div>
+            <div class="row btns">
+              <button class="txt-btn" id="order-front" data-testid="order-front" title="맨 앞으로">앞으로</button>
+              <button class="txt-btn" id="order-back" data-testid="order-back" title="맨 뒤로">뒤로</button>
+              <span class="tb-sep"></span>
+              <button class="txt-btn" id="btn-dup-el" data-testid="btn-dup-el" title="복제 (Ctrl+D)">복제</button>
+              <button class="txt-btn danger" id="btn-del-el" data-testid="btn-del-el" title="삭제 (Delete)">삭제</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Present mode -->
+  <div id="present" data-testid="present" hidden>
+    <div class="present-stage" id="present-stage"></div>
+    <div class="present-hud">
+      <span id="present-counter">1 / 1</span>
+      <span class="hud-sep">·</span>
+      <span>← → 이동 · ESC 종료</span>
+    </div>
+    <div class="present-nav">
+      <button id="present-prev" title="이전">‹</button>
+      <button id="present-next" title="다음">›</button>
+      <button id="present-exit" title="종료 (ESC)">✕</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <div id="saved-badge" class="saved-badge" hidden>저장됨</div>
+</div>
+
+<script src="vendor/pptxgen.bundle.js"></script>
+<script src="js/util.js"></script>
+<script src="js/model.js"></script>
+<script src="js/view.js"></script>
+<script src="js/inspector.js"></script>
+<script src="js/interact.js"></script>
+<script src="js/exporter.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

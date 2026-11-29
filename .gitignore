@@ -1,0 +1,20 @@
+# 테스트·검증 임시 산출물 (다운로드한 .pptx, 스크린샷 원본 등)
+tests/out/
+tests/**/out/
+
+# 파이썬
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 에디터·OS
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# 로컬 환경
+.env
+*.log
+node_modules/
