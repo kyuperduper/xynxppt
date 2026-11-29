@@ -1,9 +1,10 @@
-/* figdeck — native .pptx export (PptxGenJS) + JSON save/load */
+/* figdeck — native .pptx export (PptxGenJS) + OOXML post-pass + JSON save/load */
 (function (FD) {
   'use strict';
 
   var PX_PER_IN = 96;          /* 1280px = 13.333in (16:9 wide), 960px = 10in (4:3) */
   var PT_PER_PX = 72 / 96;     /* 1px = 0.75pt */
+  var EMU_PER_PX = 9525;
 
   function hex6(c) {
     var h = FD.normHex(c);
@@ -11,6 +12,7 @@
   }
   function inch(px) { return FD.round(px / PX_PER_IN, 4); }
   function pt(px) { return FD.round(px * PT_PER_PX, 2); }
+  function emu(px) { return Math.round(px * EMU_PER_PX); }
 
   function fillOf(el) {
     var transparency = Math.round((1 - (el.opacity == null ? 1 : el.opacity)) * 100);
@@ -29,10 +31,38 @@
     };
   }
 
+  function shadowOf(el) {
+    if (!el.shadow || !el.shadow.on) return null;
+    var s = el.shadow;
+    var dist = Math.sqrt(Math.pow(s.dx || 0, 2) + Math.pow(s.dy || 0, 2));
+    var angle = Math.atan2(s.dy || 0, s.dx || 0) * 180 / Math.PI;
+    return {
+      type: 'outer',
+      color: hex6(s.color || '#000000'),
+      opacity: s.opacity == null ? 0.35 : s.opacity,
+      blur: Math.max(0, pt(s.blur == null ? 18 : s.blur)),
+      offset: Math.max(0, pt(dist)),
+      angle: FD.round(angle, 1)
+    };
+  }
+
   function linePoints(el) {
     var p1 = { x: el.x + (el.flipX ? el.w : 0), y: el.y + (el.flipY ? el.h : 0) };
     var p2 = { x: el.x + (el.flipX ? 0 : el.w), y: el.y + (el.flipY ? 0 : el.h) };
     return { p1: p1, p2: p2 };
+  }
+
+  function shapeTypeOf(pptx, el) {
+    if (el.type === 'ellipse') return pptx.ShapeType.ellipse;
+    var map = {
+      triangle: pptx.ShapeType.triangle,
+      diamond: pptx.ShapeType.diamond,
+      star: pptx.ShapeType.star5,
+      pentagon: pptx.ShapeType.pentagon,
+      hexagon: pptx.ShapeType.hexagon
+    };
+    if (el.shape && map[el.shape]) return map[el.shape];
+    return el.radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect;
   }
 
   /* build one PptxGenJS presentation object from the document */
@@ -46,71 +76,346 @@
     pptx.title = doc.title || 'figdeck deck';
     pptx.subject = 'figdeck presentation';
 
+    var plan = { slides: [] };
+
+    function nameFor(el) { return 'fd-' + el.id; }
+
+    function addText(s, el, common, name) {
+      if (!el.text) return null;
+      var opts = {
+        x: common.x, y: common.y, w: common.w, h: common.h,
+        rotate: common.rotate || 0,
+        fontSize: pt(el.fontSize || 32),
+        fontFace: el.fontFamily || 'Noto Sans KR',
+        color: hex6(el.color || '#101828'),
+        bold: (el.fontWeight || 400) >= 600,
+        align: el.align || 'left',
+        valign: el.valign === 'middle' ? 'middle' : (el.valign === 'bottom' ? 'bottom' : 'top'),
+        margin: 0,
+        wrap: true,
+        fit: 'none',
+        lineSpacing: pt((el.fontSize || 32) * (el.lineHeight || 1.25)),
+        charSpacing: pt(el.letterSpacing || 0),
+        transparency: FD.clamp(Math.round((1 - (el.opacity == null ? 1 : el.opacity)) * 100), 0, 100),
+        objectName: name
+      };
+      if (el.bullet) {
+        var lines = FD.lines(el.text);
+        var runs = lines.map(function (line, i) {
+          return { text: line, options: { bullet: true, breakLine: i < lines.length - 1 } };
+        });
+        s.addText(runs, opts);
+      } else {
+        s.addText(String(el.text), opts);
+      }
+      return name;
+    }
+
+    function paint(s, el, post, ctx) {
+      if (el.visible === false) return [];
+      var added = [];
+      if (el.type === 'group') {
+        var childNames = [];
+        (el.children || []).forEach(function (child) {
+          childNames = childNames.concat(paint(s, child, post, { offsetX: el.x, offsetY: el.y, local: true }));
+        });
+        post.groups.push({
+          name: nameFor(el) + '-group',
+          x: emu(el.x), y: emu(el.y), w: emu(Math.max(1, el.w)), h: emu(Math.max(1, el.h)),
+          rotation: el.rotation || 0,
+          children: childNames
+        });
+        return childNames;
+      }
+
+      var abs = { x: el.x, y: el.y };
+      var common = {
+        x: inch(abs.x), y: inch(abs.y),
+        w: inch(Math.max(1, el.w)), h: inch(Math.max(1, el.h)),
+        rotate: el.rotation || 0
+      };
+      var name = nameFor(el);
+      var shadow = shadowOf(el);
+
+      if (el.type === 'rect' || el.type === 'ellipse') {
+        var opts = Object.assign({}, common, {
+          fill: fillOf(el), line: lineOf(el), objectName: name
+        });
+        if (shadow) opts.shadow = shadow;
+        if (el.type === 'rect' && el.radius > 0 && (!el.shape || el.shape === 'rect')) {
+          opts.rectRadius = inch(Math.min(el.radius, Math.min(el.w, el.h) / 2));
+        }
+        s.addShape(shapeTypeOf(pptx, el), opts);
+        added.push(name);
+        if (el.fillType === 'gradient') {
+          var g = el.gradient || {};
+          post.gradients.push({ name: name, from: hex6(g.from || '#6E5BFF'), to: hex6(g.to || '#2FBF8F'), angle: g.angle == null ? 90 : g.angle });
+        }
+        if (el.text) added.push(addText(s, el, common, name + '-t'));
+        return added;
+      }
+
+      if (el.type === 'line') {
+        var lp = linePoints(el);
+        var x = Math.min(lp.p1.x, lp.p2.x), y = Math.min(lp.p1.y, lp.p2.y);
+        var w = Math.abs(lp.p2.x - lp.p1.x), h = Math.abs(lp.p2.y - lp.p1.y);
+        s.addShape(pptx.ShapeType.line, {
+          x: inch(x), y: inch(y), w: inch(Math.max(0.01, w)), h: inch(Math.max(0.01, h)),
+          flipH: !!el.flipX, flipV: !!el.flipY,
+          rotate: el.rotation || 0,
+          line: lineOf(el),
+          objectName: name
+        });
+        added.push(name);
+        return added;
+      }
+
+      if (el.type === 'text') {
+        if (el.fill || el.fillType === 'gradient') {
+          s.addShape(el.radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect,
+            Object.assign({}, common, { fill: fillOf(el), line: lineOf(el), objectName: name + '-bg' }));
+          if (el.fillType === 'gradient') {
+            var g2 = el.gradient || {};
+            post.gradients.push({ name: name + '-bg', from: hex6(g2.from || '#6E5BFF'), to: hex6(g2.to || '#2FBF8F'), angle: g2.angle == null ? 90 : g2.angle });
+          }
+          added.push(name + '-bg');
+        } else if (el.stroke && el.strokeWidth > 0) {
+          s.addShape(pptx.ShapeType.rect,
+            Object.assign({}, common, { fill: { color: 'FFFFFF', transparency: 100 }, line: lineOf(el), objectName: name + '-bg' }));
+          added.push(name + '-bg');
+        }
+        if (addText(s, el, common, name)) added.push(name);
+        return added;
+      }
+
+      if (el.type === 'image' && el.src) {
+        s.addImage(Object.assign({}, common, { data: el.src, objectName: name }));
+        added.push(name);
+        return added;
+      }
+
+      if (el.type === 'table') {
+        var rows = el.cells.map(function (row, r) {
+          return row.map(function (cell) {
+            var o = {};
+            if (cell.fill) o.fill = { color: hex6(cell.fill) };
+            else if (el.headerRow && r === 0 && el.headerFill) o.fill = { color: hex6(el.headerFill) };
+            else if (el.fill) o.fill = { color: hex6(el.fill) };
+            o.color = hex6(cell.color || (el.headerRow && r === 0 ? (el.headerColor || '#101828') : '#28313F'));
+            o.bold = cell.bold == null ? !!(el.headerRow && r === 0) : !!cell.bold;
+            if (cell.align) o.align = cell.align;
+            return { text: String(cell.text == null ? '' : cell.text), options: o };
+          });
+        });
+        var colW = [], rowH = [];
+        for (var c = 0; c < el.cols; c++) colW.push(inch(el.w / el.cols));
+        for (var r2 = 0; r2 < el.rows; r2++) rowH.push(inch(el.h / el.rows));
+        s.addTable(rows, {
+          x: common.x, y: common.y, w: common.w, h: common.h,
+          colW: colW, rowH: rowH,
+          border: { type: 'solid', color: hex6(el.borderColor || '#D8DEE9'), pt: Math.max(0.5, pt(el.borderWidth || 1)) },
+          fontSize: pt(el.fontSize || 16),
+          fontFace: el.fontFamily || 'Noto Sans KR',
+          color: '28313F',
+          valign: 'middle',
+          margin: Math.max(1, pt(el.cellPad || 8) / 2),
+          objectName: name
+        });
+        added.push(name);
+        return added;
+      }
+
+      if (el.type === 'chart') {
+        var d = FD.chart.data(el);
+        var kind = FD.chart.pptxType(el);
+        var series = [{ name: el.seriesName || '시리즈 1', labels: d.labels, values: d.values }];
+        var chartOpts = {
+          x: common.x, y: common.y, w: common.w, h: common.h,
+          objectName: name,
+          showLegend: el.showLegend !== false,
+          legendPos: 'b',
+          legendFontFace: el.fontFamily || 'Noto Sans KR',
+          legendFontSize: 10,
+          catAxisLabelFontFace: el.fontFamily || 'Noto Sans KR',
+          catAxisLabelFontSize: 10,
+          valAxisLabelFontFace: el.fontFamily || 'Noto Sans KR',
+          valAxisLabelFontSize: 10,
+          chartColors: FD.chart.colors(el).map(function (c) { return hex6(c); }),
+          border: { pt: 0, color: 'FFFFFF' },
+          showTitle: !!(el.chartTitle || '').trim(),
+          title: el.chartTitle || '',
+          titleFontSize: 12,
+          titleFontFace: el.fontFamily || 'Noto Sans KR'
+        };
+        if (kind === 'bar') { chartOpts.barDir = 'col'; chartOpts.showValue = false; }
+        if (kind === 'pie') { chartOpts.showPercent = true; chartOpts.showValue = false; }
+        s.addChart(pptx.ChartType[kind], series, chartOpts);
+        added.push(name);
+        return added;
+      }
+      return added;
+    }
+
     doc.slides.forEach(function (slide) {
       var s = pptx.addSlide();
       s.background = { color: hex6(slide.background) };
-
-      slide.elements.forEach(function (el) {
-        if (el.visible === false) return;
-        var common = {
-          x: inch(el.x), y: inch(el.y),
-          w: inch(Math.max(1, el.w)), h: inch(Math.max(1, el.h)),
-          rotate: el.rotation || 0
-        };
-
-        if (el.type === 'rect' || el.type === 'ellipse') {
-          var type = el.type === 'ellipse' ? pptx.ShapeType.ellipse
-            : (el.radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect);
-          var opts = Object.assign({}, common, { fill: fillOf(el), line: lineOf(el) });
-          if (el.type === 'rect' && el.radius > 0) opts.rectRadius = inch(Math.min(el.radius, Math.min(el.w, el.h) / 2));
-          s.addShape(type, opts);
-          if (el.text) addTextShape(s, el, common);
-        } else if (el.type === 'line') {
-          var lp = linePoints(el);
-          var x = Math.min(lp.p1.x, lp.p2.x), y = Math.min(lp.p1.y, lp.p2.y);
-          var w = Math.abs(lp.p2.x - lp.p1.x), h = Math.abs(lp.p2.y - lp.p1.y);
-          s.addShape(pptx.ShapeType.line, {
-            x: inch(x), y: inch(y), w: inch(Math.max(0.01, w)), h: inch(Math.max(0.01, h)),
-            flipH: !!el.flipX, flipV: !!el.flipY,
-            rotate: el.rotation || 0,
-            line: lineOf(el)
-          });
-        } else if (el.type === 'text') {
-          if (el.fill) {
-            s.addShape(el.radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect,
-              Object.assign({}, common, { fill: fillOf(el), line: lineOf(el) }));
-          } else if (el.stroke && el.strokeWidth > 0) {
-            s.addShape(pptx.ShapeType.rect,
-              Object.assign({}, common, { fill: { color: 'FFFFFF', transparency: 100 }, line: lineOf(el) }));
-          }
-          addTextShape(s, el, common);
-        } else if (el.type === 'image' && el.src) {
-          s.addImage(Object.assign({}, common, { data: el.src }));
-        }
-      });
+      var post = { gradients: [], groups: [] };
+      plan.slides.push(post);
+      slide.elements.forEach(function (el) { paint(s, el, post, {}); });
+      if (slide.notes && String(slide.notes).trim()) s.addNotes(String(slide.notes));
     });
-    return pptx;
+
+    return { pptx: pptx, plan: plan };
   }
 
-  function addTextShape(s, el, common) {
-    if (!el.text) return;
-    var opts = {
-      x: common.x, y: common.y, w: common.w, h: common.h,
-      rotate: common.rotate || 0,
-      fontSize: pt(el.fontSize || 32),
-      fontFace: el.fontFamily || 'Noto Sans KR',
-      color: hex6(el.color || '#101828'),
-      bold: (el.fontWeight || 400) >= 600,
-      align: el.align || 'left',
-      valign: el.valign === 'middle' ? 'middle' : (el.valign === 'bottom' ? 'bottom' : 'top'),
-      margin: 0,
-      wrap: true,
-      fit: 'none',
-      lineSpacing: pt((el.fontSize || 32) * (el.lineHeight || 1.25)),
-      transparency: FD.clamp(Math.round((1 - (el.opacity == null ? 1 : el.opacity)) * 100), 0, 100)
-    };
-    s.addText(String(el.text), opts);
+  /* ───────────── OOXML post-pass: gradient fills + native shape groups ───────────── */
+  var NSP = 'http://schemas.openxmlformats.org/presentationml/2006/main';
+  var NSA = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+
+  function findShapeByName(doc, name) {
+    var ids = doc.getElementsByTagName('p:cNvPr');
+    for (var i = 0; i < ids.length; i++) {
+      if (ids[i].getAttribute('name') === name) {
+        var n = ids[i];
+        while (n && n.nodeName !== 'p:sp' && n.nodeName !== 'p:pic' && n.nodeName !== 'p:graphicFrame' && n.nodeName !== 'p:grpSp') {
+          n = n.parentNode;
+        }
+        return n;
+      }
+    }
+    return null;
   }
+
+  function directChild(parent, prefix) {
+    for (var i = 0; i < parent.childNodes.length; i++) {
+      var c = parent.childNodes[i];
+      if (c.nodeName && c.nodeName.indexOf(prefix) === 0) return c;
+    }
+    return null;
+  }
+
+  function applyGradient(doc, spec) {
+    var shape = findShapeByName(doc, spec.name);
+    if (!shape) return false;
+    var spPr = directChild(shape, 'p:spPr');
+    if (!spPr) return false;
+    ['a:solidFill', 'a:noFill', 'a:gradFill', 'a:pattFill', 'a:blipFill'].forEach(function (tag) {
+      var n = directChild(spPr, tag);
+      if (n) spPr.removeChild(n);
+    });
+    var grad = doc.createElementNS(NSA, 'a:gradFill');
+    grad.setAttribute('rotWithShape', '1');
+    var gsLst = doc.createElementNS(NSA, 'a:gsLst');
+    [[0, spec.from], [100000, spec.to]].forEach(function (pair) {
+      var gs = doc.createElementNS(NSA, 'a:gs');
+      gs.setAttribute('pos', String(pair[0]));
+      var clr = doc.createElementNS(NSA, 'a:srgbClr');
+      clr.setAttribute('val', pair[1]);
+      gs.appendChild(clr);
+      gsLst.appendChild(gs);
+    });
+    grad.appendChild(gsLst);
+    var lin = doc.createElementNS(NSA, 'a:lin');
+    var ang = ((Number(spec.angle) || 0) - 90 + 360) % 360;
+    lin.setAttribute('ang', String(Math.round(ang * 60000)));
+    lin.setAttribute('scaled', '0');
+    grad.appendChild(lin);
+    var ln = directChild(spPr, 'a:ln');
+    if (ln) spPr.insertBefore(grad, ln); else spPr.appendChild(grad);
+    return true;
+  }
+
+  function applyGroup(doc, spec, idRef) {
+    var nodes = [];
+    spec.children.forEach(function (name) {
+      var s = findShapeByName(doc, name);
+      if (s) nodes.push(s);
+    });
+    if (!nodes.length) return false;
+    var spTree = nodes[0].parentNode;
+
+    var grp = doc.createElementNS(NSP, 'p:grpSp');
+    var nv = doc.createElementNS(NSP, 'p:nvGrpSpPr');
+    var cNvPr = doc.createElementNS(NSP, 'p:cNvPr');
+    cNvPr.setAttribute('id', String(++idRef.v));
+    cNvPr.setAttribute('name', spec.name);
+    nv.appendChild(cNvPr);
+    nv.appendChild(doc.createElementNS(NSP, 'p:cNvGrpSpPr'));
+    nv.appendChild(doc.createElementNS(NSP, 'p:nvPr'));
+    grp.appendChild(nv);
+
+    var pr = doc.createElementNS(NSP, 'p:grpSpPr');
+    var xfrm = doc.createElementNS(NSA, 'a:xfrm');
+    if (spec.rotation) xfrm.setAttribute('rot', String(Math.round(spec.rotation * 60000)));
+    var off = doc.createElementNS(NSA, 'a:off');
+    off.setAttribute('x', String(spec.x)); off.setAttribute('y', String(spec.y));
+    var ext = doc.createElementNS(NSA, 'a:ext');
+    ext.setAttribute('cx', String(spec.w)); ext.setAttribute('cy', String(spec.h));
+    var chOff = doc.createElementNS(NSA, 'a:chOff');
+    chOff.setAttribute('x', '0'); chOff.setAttribute('y', '0');
+    var chExt = doc.createElementNS(NSA, 'a:chExt');
+    chExt.setAttribute('cx', String(spec.w)); chExt.setAttribute('cy', String(spec.h));
+    xfrm.appendChild(off); xfrm.appendChild(ext); xfrm.appendChild(chOff); xfrm.appendChild(chExt);
+    pr.appendChild(xfrm);
+    grp.appendChild(pr);
+
+    spTree.insertBefore(grp, nodes[0]);
+    nodes.forEach(function (n) { grp.appendChild(n); });
+    return true;
+  }
+
+  function postProcessSlide(xml, post) {
+    if (!post || (!post.gradients.length && !post.groups.length)) return xml;
+    var doc = new DOMParser().parseFromString(xml, 'application/xml');
+    if (!doc || doc.getElementsByTagName('parsererror').length) return xml;
+
+    post.gradients.forEach(function (g) {
+      try { applyGradient(doc, g); } catch (e) { console.warn('gradient post-pass', e); }
+    });
+    var idRef = { v: 1 };
+    Array.prototype.forEach.call(doc.getElementsByTagName('p:cNvPr'), function (n) {
+      var v = parseInt(n.getAttribute('id') || '0', 10);
+      if (v > idRef.v) idRef.v = v;
+    });
+    post.groups.forEach(function (g) {
+      try { applyGroup(doc, g, idRef); } catch (e) { console.warn('group post-pass', e); }
+    });
+
+    var out = new XMLSerializer().serializeToString(doc);
+    out = out.replace(/^<\?xml[^>]*\?>\s*/, '');
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' + out;
+  }
+
+  var pptxPost = {
+    NSP: NSP,
+    NSA: NSA,
+    postProcessSlide: postProcessSlide,
+
+    /* blob → rewritten blob */
+    run: function (blob, plan) {
+      if (!plan || !plan.slides.length) return Promise.resolve(blob);
+      if (typeof JSZip === 'undefined') return Promise.resolve(blob);
+      return new JSZip().loadAsync(blob).then(function (zip) {
+        var jobs = [];
+        plan.slides.forEach(function (post, i) {
+          if (!post.gradients.length && !post.groups.length) return;
+          var path = 'ppt/slides/slide' + (i + 1) + '.xml';
+          var f = zip.file(path);
+          if (!f) return;
+          jobs.push(f.async('string').then(function (xml) {
+            zip.file(path, postProcessSlide(xml, post));
+          }));
+        });
+        return Promise.all(jobs).then(function () {
+          return zip.generateAsync({
+            type: 'blob',
+            mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            compression: 'DEFLATE'
+          });
+        });
+      });
+    }
+  };
 
   function safeName(s) {
     return String(s || 'deck').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60) || 'deck';
@@ -118,14 +423,32 @@
 
   var exporter = {
     buildPresentation: buildPresentation,
+    postProcessSlide: postProcessSlide,
+    safeName: safeName,
+
+    /* the raw presentation (used by tests and the Drive backup) */
+    buildBlob: function () {
+      var built = buildPresentation();
+      return built.pptx.write({ outputType: 'blob' }).then(function (blob) {
+        return pptxPost.run(blob, built.plan);
+      });
+    },
 
     exportPptx: function () {
-      var pptx = buildPresentation();
       var name = safeName(FD.model.doc.title) + '-' + new Date().toISOString().slice(0, 10) + '.pptx';
-      return pptx.writeFile({ fileName: name }).then(function () {
+      return this.buildBlob().then(function (blob) {
+        FD.downloadBlob(blob, name);
         FD.toast('pptx 내보내기 완료 · ' + name);
         return name;
       });
+    },
+
+    exportPng: function (which) {
+      return FD.raster.exportPng(which);
+    },
+
+    exportPdf: function () {
+      return FD.raster.exportPdf();
     },
 
     exportJson: function () {
@@ -135,6 +458,10 @@
       FD.downloadBlob(blob, name);
       FD.toast('JSON 저장 완료 · ' + name);
       return name;
+    },
+
+    toJsonBlob: function () {
+      return new Blob([JSON.stringify(FD.model.doc, null, 2)], { type: 'application/json' });
     },
 
     loadJsonText: function (text) {
@@ -165,5 +492,6 @@
     }
   };
 
+  FD.pptxPost = pptxPost;
   FD.exporter = exporter;
 })(window.FD);

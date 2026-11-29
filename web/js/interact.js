@@ -3,7 +3,7 @@
   'use strict';
 
   var drag = null;
-  var editing = null;   /* { el, node, inner } */
+  var editing = null;   /* { type:'text'|'cell', el, node, inner } */
   var spaceDown = false;
   var lastTap = null;   /* { id, t } — pointer capture eats native dblclick targets */
 
@@ -20,6 +20,17 @@
     return r ? r.width / doc().slideW : 1;
   }
 
+  /* outermost .el (a group wins over its children) */
+  function outerElNode(t) {
+    var n = t && t.closest ? t.closest('.el') : null;
+    while (n && n.parentElement) {
+      var parent = n.parentElement.closest ? n.parentElement.closest('.el') : null;
+      if (!parent) break;
+      n = parent;
+    }
+    return n;
+  }
+
   function applyElStyle(el) {
     var node = document.querySelector('.el[data-el="' + el.id + '"]');
     if (!node) return;
@@ -29,6 +40,8 @@
     node.style.height = Math.max(1, el.h) + 'px';
     node.style.transform = 'rotate(' + (el.rotation || 0) + 'deg)';
     node.style.opacity = el.opacity == null ? 1 : el.opacity;
+    var t = node.querySelector(':scope > .el-text');
+    if (t && el.fontSize) t.style.fontSize = el.fontSize + 'px';
   }
 
   /* rebuild a line's inner strokes after geometry change */
@@ -112,7 +125,7 @@
     var xs = [0, W / 2, W], ys = [0, H / 2, H];
     slide.elements.forEach(function (o) {
       if (o.id === el.id || movedIds.indexOf(o.id) >= 0 || o.visible === false) return;
-      xs.push(o.id === el.id ? 0 : o.x, o.x + o.w / 2, o.x + o.w);
+      xs.push(o.x, o.x + o.w / 2, o.x + o.w);
       ys.push(o.y, o.y + o.h / 2, o.y + o.h);
     });
 
@@ -135,17 +148,43 @@
     return { guides: guides };
   }
 
+  /* ───────── group helpers ───────── */
+  function scaleGroupChildren(group, sx, sy) {
+    (group.children || []).forEach(function (c) {
+      c.x = FD.round(c.x * sx, 1);
+      c.y = FD.round(c.y * sy, 1);
+      c.w = Math.max(2, FD.round(c.w * sx, 1));
+      c.h = Math.max(2, FD.round(c.h * sy, 1));
+      if (c.fontSize) c.fontSize = Math.max(4, FD.round(c.fontSize * Math.min(sx, sy), 1));
+      if (c.letterSpacing) c.letterSpacing = FD.round(c.letterSpacing * Math.min(sx, sy), 2);
+      if (c.children) scaleGroupChildren(c, sx, sy);
+    });
+  }
+
   /* ───────── pointer down ───────── */
   function onPointerDown(e) {
     if (e.button === 2) return;
     var t = e.target;
-    var node = t.closest ? t.closest('.el') : null;
+    /* overlay chrome inside the viewport (zoom bar, notes, popovers) is not canvas */
+    if (t.closest && t.closest('.zoom-bar, .notes-bar, .view-hint, .popover, .modal')) return;
+    var mhandle = t.closest ? t.closest('.mhandle') : null;
+    var node = outerElNode(t);
     var handleNode = t.closest ? t.closest('.handle') : null;
     var canvas = t.closest ? t.closest('.slide-canvas') : null;
 
     if (S().spaceDown || e.button === 1) { startPan(e); return; }
 
     if (editing && (!node || node !== editing.node)) finishEditing();
+
+    /* multi-selection bounding box */
+    if (mhandle) {
+      e.preventDefault();
+      startMultiResize(e, mhandle.dataset.mh);
+      return;
+    }
+
+    /* creation tools win over existing elements and their handles (draw anywhere) */
+    if (canvas && S().tool !== 'select') { startCreate(e, canvas.dataset.slide); return; }
 
     /* resize / rotate / line endpoints */
     if (handleNode && node) {
@@ -160,7 +199,8 @@
     if (node && canvas) {
       var elId = node.dataset.el;
       var slideId = canvas.dataset.slide;
-      var el = FD.model.slide(slideId) && FD.model.slide(slideId).elements.filter(function (x) { return x.id === elId; })[0];
+      var slide = FD.model.slide(slideId);
+      var el = slide && slide.elements.filter(function (x) { return x.id === elId; })[0];
       if (!el) return;
       if (el.locked && node.classList.contains('sel') === false) {
         /* locked: fall through to canvas behaviour */
@@ -168,8 +208,8 @@
         var now = Date.now();
         /* pointer capture swallows native dblclick targeting, so detect it here.
            Editing waits for pointerup so a quick drag still wins. */
-        var doubleTap = !!(lastTap && lastTap.id === elId && now - lastTap.t < 420 &&
-          el.type === 'text' && !el.locked);
+        var editable = (el.type === 'table') || (FD.hasText(el) && el.type !== 'group');
+        var doubleTap = !!(lastTap && lastTap.id === elId && now - lastTap.t < 420 && editable && !el.locked);
         lastTap = doubleTap ? null : { id: elId, t: now };
         var already = node.classList.contains('sel');
         if (e.shiftKey) {
@@ -182,14 +222,13 @@
         } else if (slideId !== S().currentSlideId) {
           FD.model.select([elId], slideId);
         }
+        /* table cell selection */
+        if (el.type === 'table') selectCellAt(el, e);
         startMove(e, node, el);
-        if (doubleTap && drag) drag.wantEdit = el;
+        if (doubleTap && drag) drag.wantEdit = { el: el, point: clientToLocal(slideId, e.clientX, e.clientY) };
         return;
       }
     }
-
-    /* creation tools */
-    if (canvas && S().tool !== 'select') { startCreate(e, canvas.dataset.slide); return; }
 
     /* empty area */
     if (canvas) {
@@ -200,6 +239,23 @@
       return;
     }
     FD.model.clearSelection();
+  }
+
+  function clientToLocal(slideId, cx, cy) {
+    var p = FD.view.toSlide(slideId, cx, cy);
+    return p ? { x: p.x, y: p.y } : { x: 0, y: 0 };
+  }
+
+  function selectCellAt(el, e) {
+    var pt = clientToLocal(S().currentSlideId, e.clientX, e.clientY);
+    var cw = el.w / Math.max(1, el.cols), rh = el.h / Math.max(1, el.rows);
+    var c = FD.clamp(Math.floor((pt.x - el.x) / cw), 0, el.cols - 1);
+    var r = FD.clamp(Math.floor((pt.y - el.y) / rh), 0, el.rows - 1);
+    S().cellSel = { el: el.id, r: r, c: c };
+    document.querySelectorAll('.tbl-cell.cell-sel').forEach(function (n) { n.classList.remove('cell-sel'); });
+    var node = document.querySelector('.el[data-el="' + el.id + '"] .tbl-cell[data-r="' + r + '"][data-c="' + c + '"]');
+    if (node) node.classList.add('cell-sel');
+    if (FD.inspector) FD.inspector.update();
   }
 
   /* ───────── pan ───────── */
@@ -295,6 +351,14 @@
         item.el.y = FD.round(item.y + dy, 1);
         applyElStyle(item.el);
       });
+      var mb = document.querySelector('.slide-canvas .multibox');
+      if (mb && d.els.length) {
+        var box = FD.view.selectionBox();
+        if (box) {
+          mb.style.left = box.x + 'px'; mb.style.top = box.y + 'px';
+          mb.style.width = box.w + 'px'; mb.style.height = box.h + 'px';
+        }
+      }
     }
     updateHud(first.el);
   }
@@ -320,6 +384,7 @@
     drag = {
       type: 'resize', handle: handle, el: loc.el, slideId: loc.slide.id,
       start: { x: loc.el.x, y: loc.el.y, w: loc.el.w, h: loc.el.h },
+      childStart: loc.el.type === 'group' ? JSON.stringify(loc.el.children || []) : null,
       startClient: { x: e.clientX, y: e.clientY }
     };
     document.getElementById('viewport').setPointerCapture(e.pointerId);
@@ -354,9 +419,77 @@
     d.el.w = Math.max(2, FD.round(d.el.w, 1));
     d.el.h = Math.max(2, FD.round(d.el.h, 1));
     drawGuides(d.slideId, rs.guides);
-    applyElStyle(d.el);
-    if (d.el.type === 'line') refreshLine(d.el);
+
+    if (d.el.type === 'group' && d.childStart) {
+      d.el.children = JSON.parse(d.childStart);
+      scaleGroupChildren(d.el, d.el.w / Math.max(1, s.w), d.el.h / Math.max(1, s.h));
+      FD.view.render();
+    } else {
+      applyElStyle(d.el);
+      if (d.el.type === 'line') refreshLine(d.el);
+    }
     updateHud(d.el);
+  }
+
+  /* ───────── multi-selection resize ───────── */
+  function startMultiResize(e, handle) {
+    var box = FD.view.selectionBox();
+    if (!box) return;
+    var els = FD.model.selectedEls();
+    FD.model.capture();
+    drag = {
+      type: 'mresize', handle: handle, box: box,
+      startClient: { x: e.clientX, y: e.clientY },
+      els: els.map(function (el) {
+        return {
+          el: el, x: el.x, y: el.y, w: el.w, h: el.h, fontSize: el.fontSize,
+          childStart: el.type === 'group' ? JSON.stringify(el.children || []) : null
+        };
+      })
+    };
+    document.getElementById('viewport').setPointerCapture(e.pointerId);
+  }
+
+  function mresizeDrag(e) {
+    var d = drag, r = canvasRect(S().currentSlideId);
+    if (!r) return;
+    var scale = r.width / doc().slideW;
+    var dx = (e.clientX - d.startClient.x) / scale;
+    var dy = (e.clientY - d.startClient.y) / scale;
+    var b = d.box, h = d.handle;
+    var x = b.x, y = b.y, w = b.w, ht = b.h;
+    if (h.indexOf('w') >= 0) { x = b.x + dx; w = b.w - dx; }
+    if (h.indexOf('e') >= 0) { w = b.w + dx; }
+    if (h.indexOf('n') >= 0) { y = b.y + dy; ht = b.h - dy; }
+    if (h.indexOf('s') >= 0) { ht = b.h + dy; }
+    w = Math.max(4, w); ht = Math.max(4, ht);
+    var sx = w / Math.max(1, b.w), sy = ht / Math.max(1, b.h);
+
+    d.els.forEach(function (item) {
+      var el = item.el;
+      el.x = FD.round(x + (item.x - b.x) * sx, 1);
+      el.y = FD.round(y + (item.y - b.y) * sy, 1);
+      el.w = Math.max(2, FD.round(item.w * sx, 1));
+      el.h = Math.max(2, FD.round(item.h * sy, 1));
+      if (item.fontSize) el.fontSize = Math.max(4, FD.round(item.fontSize * Math.min(sx, sy), 1));
+      if (el.type === 'group' && item.childStart) {
+        el.children = JSON.parse(item.childStart);
+        scaleGroupChildren(el, sx, sy);
+        var node = document.querySelector('.el[data-el="' + el.id + '"]');
+        if (node) node.replaceWith(FD.view.buildElement(el, false, FD.view.themeFor(FD.model.current())));
+        node = document.querySelector('.el[data-el="' + el.id + '"]');
+        if (node) node.classList.add('sel');
+      } else {
+        applyElStyle(el);
+      }
+    });
+    var mb = document.querySelector('.slide-canvas .multibox');
+    if (mb) {
+      mb.style.left = x + 'px'; mb.style.top = y + 'px';
+      mb.style.width = w + 'px'; mb.style.height = ht + 'px';
+      var tag = mb.querySelector('.multibox-tag');
+      if (tag) tag.textContent = Math.round(w) + ' × ' + Math.round(ht);
+    }
   }
 
   /* ───────── rotate ───────── */
@@ -418,14 +551,32 @@
     var scale = r.width / doc().slideW;
     var p = { x: FD.round((e.clientX - r.left) / scale, 1), y: FD.round((e.clientY - r.top) / scale, 1) };
     var tool = S().tool;
-    var el = FD.newElement(tool, {
+
+    /* click-to-place objects */
+    if (tool === 'table' || tool === 'chart') {
+      var el0 = FD.newElement(tool, {
+        x: FD.round(FD.clamp(p.x - 280, 0, doc().slideW - 560), 1),
+        y: FD.round(FD.clamp(p.y - 150, 0, doc().slideH - 340), 1),
+        w: 560, h: tool === 'table' ? 300 : 340
+      });
+      FD.model.tx(function () { FD.model.addElement(el0, slideId); });
+      FD.model.select([el0.id], slideId);
+      FD.view.render();
+      setTool('select');
+      return;
+    }
+
+    var shape = (tool === 'triangle' || tool === 'diamond' || tool === 'star') ? tool : 'rect';
+    var type = (tool === 'triangle' || tool === 'diamond' || tool === 'star') ? 'rect' : tool;
+    var el = FD.newElement(type, {
       x: p.x, y: p.y, w: 1, h: 1,
+      shape: shape,
       fill: tool === 'text' ? null : (tool === 'line' ? null : '#6E5BFF'),
       stroke: tool === 'line' ? '#101828' : null,
       strokeWidth: tool === 'line' ? 3 : 0,
       arrow: tool === 'line',
-      text: tool === 'text' ? '' : '',
-      fontSize: tool === 'text' ? 32 : 32
+      text: '',
+      fontSize: 32
     });
 
     FD.model.capture();
@@ -505,6 +656,7 @@
     }
     if (drag.type === 'move') moveDrag(e);
     else if (drag.type === 'resize') resizeDrag(e);
+    else if (drag.type === 'mresize') mresizeDrag(e);
     else if (drag.type === 'rotate') rotateDrag(e);
     else if (drag.type === 'lineEnd') lineEndDrag(e);
     else if (drag.type === 'create') createDrag(e);
@@ -526,7 +678,7 @@
         /* simple click: give a sensible default box */
         var def = d.tool === 'text' ? { w: 460, h: 64 } : (d.tool === 'line' ? { w: 320, h: 2 } : { w: 260, h: 180 });
         el.w = def.w; el.h = def.h;
-        if (d.tool === 'rect' || d.tool === 'ellipse') {
+        if (d.tool === 'rect' || d.tool === 'ellipse' || d.tool === 'triangle' || d.tool === 'diamond' || d.tool === 'star') {
           el.x = FD.round(FD.clamp(el.x, 0, doc().slideW - def.w), 1);
           el.y = FD.round(FD.clamp(el.y, 0, doc().slideH - def.h), 1);
         }
@@ -548,11 +700,15 @@
 
     clearGuides();
     document.querySelectorAll('.slide-cell.drop-target').forEach(function (c) { c.classList.remove('drop-target'); });
+
     if (d.type === 'move') {
       if (!d.moved && d.wantEdit) {
         FD.model.commit();
-        var editNode = document.querySelector('.el[data-el="' + d.wantEdit.id + '"]');
-        if (editNode) startEditing(d.wantEdit, editNode);
+        var editNode = document.querySelector('.el[data-el="' + d.wantEdit.el.id + '"]');
+        if (editNode) {
+          if (d.wantEdit.el.type === 'table') startCellEdit(d.wantEdit.el, editNode, d.wantEdit.point);
+          else startEditing(d.wantEdit.el, editNode);
+        }
         return;
       }
       FD.model.commit();
@@ -570,12 +726,13 @@
     }
   }
 
-  /* ───────── text editing ───────── */
+  /* ───────── inline text editing ───────── */
   function startEditing(el, node) {
-    if (!el || el.type !== 'text') return;
+    if (!el || !FD.hasText(el) || el.type === 'group') return;
     FD.model.capture();
     node.classList.add('editing');
-    var inner = node.querySelector('.t-inner');
+    var inner = node.querySelector('.el-text .t-inner');
+    if (!inner) return;
     var textEl = node.querySelector('.el-text');
     inner.contentEditable = 'true';
     inner.style.outline = 'none';
@@ -589,8 +746,8 @@
     } catch (err) { /* ignore */ }
 
     var onInput = function () {
-      el.text = inner.innerText.replace(/\n$/, '');
       var wasAuto = el.name === FD.defaultName(Object.assign({}, el, { text: '' }));
+      el.text = inner.innerText.replace(/\n$/, '');
       if (wasAuto) el.name = FD.defaultName(el);
     };
     var onKey = function (ev) {
@@ -602,8 +759,47 @@
     inner.addEventListener('input', onInput);
     inner.addEventListener('keydown', onKey);
     inner.addEventListener('blur', onBlur);
-    editing = { el: el, node: node, inner: inner, onInput: onInput, onKey: onKey, onBlur: onBlur, textEl: textEl };
+    editing = { type: 'text', el: el, node: node, inner: inner, onInput: onInput, onKey: onKey, onBlur: onBlur, textEl: textEl };
     FD.view.renderLayers();
+  }
+
+  /* ───────── table cell editing ───────── */
+  function startCellEdit(el, node, point) {
+    var cw = el.w / Math.max(1, el.cols), rh = el.h / Math.max(1, el.rows);
+    var c = FD.clamp(Math.floor(((point ? point.x : el.x) - el.x) / cw), 0, el.cols - 1);
+    var r = FD.clamp(Math.floor(((point ? point.y : el.y) - el.y) / rh), 0, el.rows - 1);
+    S().cellSel = { el: el.id, r: r, c: c };
+    var cellNode = node.querySelector('.tbl-cell[data-r="' + r + '"][data-c="' + c + '"]');
+    if (!cellNode) return;
+    var txt = cellNode.querySelector('.cell-txt');
+    if (!txt) return;
+    FD.model.capture();
+    cellNode.classList.add('cell-sel', 'editing');
+    txt.contentEditable = 'true';
+    txt.focus();
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(txt);
+      var s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(range);
+    } catch (err) { /* ignore */ }
+
+    var onInput = function () {
+      el.cells[r][c].text = txt.innerText.replace(/\n$/, '');
+    };
+    var onKey = function (ev) {
+      ev.stopPropagation();
+      if (ev.key === 'Escape') { ev.preventDefault(); finishEditing(); }
+      if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); finishEditing(); }
+    };
+    var onBlur = function () { finishEditing(); };
+
+    txt.addEventListener('input', onInput);
+    txt.addEventListener('keydown', onKey);
+    txt.addEventListener('blur', onBlur);
+    editing = { type: 'cell', el: el, node: node, cellNode: cellNode, inner: txt, r: r, c: c, onInput: onInput, onKey: onKey, onBlur: onBlur };
+    if (FD.inspector) FD.inspector.update();
   }
 
   function finishEditing() {
@@ -614,7 +810,11 @@
     ed.inner.removeEventListener('keydown', ed.onKey);
     ed.inner.removeEventListener('blur', ed.onBlur);
     ed.inner.contentEditable = 'false';
-    ed.node.classList.remove('editing');
+    if (ed.type === 'cell') {
+      if (ed.cellNode) ed.cellNode.classList.remove('editing');
+    } else {
+      ed.node.classList.remove('editing');
+    }
     FD.model.commit();
     FD.view.render();
   }
@@ -637,18 +837,18 @@
   /* ───────── hover outline ───────── */
   function onHover(e) {
     if (drag || editing) return;
-    var node = e.target.closest && e.target.closest('.el');
+    var node = outerElNode(e.target);
     document.querySelectorAll('.el.hover').forEach(function (n) { if (n !== node) n.classList.remove('hover'); });
     if (node && !node.classList.contains('sel')) node.classList.add('hover');
   }
 
   /* ───────── double click ───────── */
   function onDblClick(e) {
-    var node = e.target.closest && e.target.closest('.el');
+    var node = outerElNode(e.target);
     if (!node) return;
     var loc = FD.model.locate(node.dataset.el);
     if (!loc) return;
-    if (loc.el.type === 'text') {
+    if (FD.hasText(loc.el) && loc.el.type !== 'group') {
       FD.model.select([loc.el.id], loc.slide.id);
       startEditing(loc.el, document.querySelector('.el[data-el="' + loc.el.id + '"]'));
     }
@@ -677,6 +877,7 @@
       document.querySelectorAll('.tool[data-tool]').forEach(function (b) {
         b.addEventListener('click', function () {
           if (b.dataset.tool === 'image') { document.getElementById('image-input').click(); return; }
+          if (b.dataset.tool === 'svg') { document.getElementById('svg-input').click(); return; }
           setTool(b.dataset.tool);
         });
       });
@@ -684,7 +885,8 @@
     setTool: setTool,
     startEditing: startEditing,
     finishEditing: finishEditing,
-    isEditing: function () { return !!editing; }
+    isEditing: function () { return !!editing; },
+    editingKind: function () { return editing ? editing.type : null; }
   };
 
   FD.interact = interact;

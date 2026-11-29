@@ -59,6 +59,45 @@ def make_doc(image_data_url):
     }
 
 
+def make_parity_doc():
+    """Deck exercising the 1차 parity objects: table, chart, group, gradient, bullets, notes."""
+    return {
+        "app": "figdeck", "version": 2, "title": "Parity Check",
+        "aspect": "16:9", "slideW": 1280, "slideH": 720,
+        "slides": [{
+            "name": "1차", "background": "#0E1117", "transition": "fade",
+            "notes": "발표자 노트입니다. 표와 차트를 설명합니다.",
+            "elements": [
+                {"type": "text", "name": "제목", "x": 80, "y": 60, "w": 700, "h": 70,
+                 "text": "표 · 차트 · 그룹", "fontSize": 40, "fontWeight": 700, "color": "#FFFFFF",
+                 "letterSpacing": 2},
+                {"type": "rect", "name": "그라데이션", "x": 80, "y": 150, "w": 220, "h": 90, "radius": 16,
+                 "fillType": "gradient", "gradient": {"from": "#6E5BFF", "to": "#2FBF8F", "angle": 45},
+                 "text": "GRAD", "fontSize": 22, "color": "#FFFFFF", "align": "center"},
+                {"type": "rect", "name": "별", "x": 330, "y": 150, "w": 110, "h": 110, "shape": "star",
+                 "fill": "#FF8A3D",
+                 "shadow": {"on": True, "color": "#000000", "opacity": 0.45, "blur": 20, "dx": 0, "dy": 12}},
+                {"type": "group", "name": "그룹", "x": 620, "y": 150, "w": 300, "h": 110, "rotation": 0,
+                 "children": [
+                     {"type": "rect", "name": "카드", "x": 0, "y": 0, "w": 300, "h": 110, "radius": 14, "fill": "#1B2130"},
+                     {"type": "text", "name": "카드글자", "x": 20, "y": 30, "w": 260, "h": 50, "text": "그룹 자식",
+                      "fontSize": 24, "color": "#E8ECF5"}]},
+                {"type": "table", "name": "표", "x": 80, "y": 300, "w": 520, "h": 240, "rows": 3, "cols": 3,
+                 "headerRow": True, "borderColor": "#D8DEE9", "borderWidth": 2, "fontSize": 16,
+                 "cells": [
+                     [{"text": "구분"}, {"text": "Q1"}, {"text": "Q2"}],
+                     [{"text": "매출", "fill": "#EEF1FF"}, {"text": "120"}, {"text": "185"}],
+                     [{"text": "성장", "bold": True}, {"text": "8%"}, {"text": "12%"}]]},
+                {"type": "chart", "name": "차트", "x": 640, "y": 300, "w": 560, "h": 330, "chartType": "bar",
+                 "labels": ["1월", "2월", "3월", "4월"], "values": [42, 68, 55, 81],
+                 "seriesName": "매출", "showLegend": True, "chartTitle": "월별 매출"},
+                {"type": "text", "name": "불릿", "x": 80, "y": 570, "w": 520, "h": 120,
+                 "text": "첫 번째 요점\n두 번째 요점\n세 번째 요점", "fontSize": 18, "color": "#C9D2E3",
+                 "bullet": True, "lineHeight": 1.5}]
+        }]
+    }
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=WEB)
@@ -198,6 +237,76 @@ def main():
         print(res2.report())
         if not res2.ok:
             failures += len(res2.failures())
+
+        # ── parity deck: native table / chart / group / gradient / notes / bullets ──
+        page.evaluate("t => FigDeck.loadJsonText(t)", _json.dumps(make_parity_doc()))
+        page.wait_for_timeout(500)
+        with page.expect_download(timeout=60000) as dl3:
+            page.click("[data-testid=btn-export]")
+        path_par = os.path.join(OUT, "verify-parity.pptx")
+        dl3.value.save_as(path_par)
+        print(f"\n1차 패리티 export → {path_par} ({os.path.getsize(path_par)} bytes)")
+        res3, m3 = inspect(path_par, expect_slides=1, expect_aspect="16:9",
+                           expect_texts=["표 · 차트 · 그룹", "그룹 자식", "매출"],
+                           expect_tables=1, expect_charts=1, expect_groups=1, expect_gradients=1,
+                           expect_notes=["발표자 노트입니다"])
+        print(res3.report())
+        if not res3.ok:
+            failures += len(res3.failures())
+
+        prs_p = Presentation(path_par)
+        pslide = prs_p.slides[0]
+        by_kind = {}
+        for sh in pslide.shapes:
+            by_kind.setdefault(str(sh.shape_type).split(" ")[0], []).append(sh)
+
+        tbls = by_kind.get("TABLE", [])
+        check("표가 네이티브 TABLE 객체", len(tbls) == 1, str(by_kind.keys()))
+        if tbls:
+            t = tbls[0].table
+            check("표 3행 3열", len(t.rows) == 3 and len(t.columns) == 3,
+                  f"{len(t.rows)}x{len(t.columns)}")
+            check("셀 텍스트 '매출'", t.cell(1, 0).text == "매출", t.cell(1, 0).text)
+            check("머리글 굵게", t.cell(0, 0).text_frame.paragraphs[0].runs[0].font.bold is True,
+                  str(t.cell(0, 0).text_frame.paragraphs[0].runs[0].font.bold))
+            check("셀 채우기 #EEF1FF", str(t.cell(1, 0).fill.fore_color.rgb) == "EEF1FF",
+                  str(t.cell(1, 0).fill.fore_color.rgb))
+            check("표 위치 80px", abs(tbls[0].left - round(80 * EMU_PER_PX)) <= 9525,
+                  f"{Emu(tbls[0].left).inches:.3f}in")
+
+        charts = by_kind.get("CHART", [])
+        check("차트가 네이티브 CHART 객체", len(charts) == 1, str(by_kind.keys()))
+        if charts:
+            ch = charts[0].chart
+            check("차트 종류 COLUMN_CLUSTERED", str(ch.chart_type) == "COLUMN_CLUSTERED (51)",
+                  str(ch.chart_type))
+            check("차트 값 4개", len(ch.plots[0].series[0].values) == 4, str(ch.plots[0].series[0].values))
+            check("차트 라벨 1월", "1월" in list(ch.plots[0].categories), str(list(ch.plots[0].categories)))
+
+        groups = by_kind.get("GROUP", [])
+        check("그룹이 native GROUP", len(groups) == 1, str(by_kind.keys()))
+        if groups:
+            kids = list(groups[0].shapes)
+            check("그룹 자식 2개", len(kids) == 2, str([k.name for k in kids]))
+            geo = {k.name.split("-")[0]: k for k in kids}
+            check("그룹 자식 텍스트", any(k.has_text_frame and k.text_frame.text == "그룹 자식" for k in kids))
+
+        # notes page
+        check("발표자 노트 페이지", pslide.has_notes_slide, "")
+        if pslide.has_notes_slide:
+            check("노트 텍스트", "표와 차트를 설명합니다" in pslide.notes_slide.notes_text_frame.text,
+                  pslide.notes_slide.notes_text_frame.text[:40])
+
+        # gradient + bullets + letter spacing in OOXML
+        import zipfile as _zip
+        pxml = _zip.ZipFile(path_par).read("ppt/slides/slide1.xml").decode()
+        check("gradFill 2 stop", pxml.count("<a:gs ") == 2, f"{pxml.count('<a:gs ')} stops")
+        # CSS 45deg(오른쪽 위) → OOXML 315° (시계방향, 3시 기준) = 18900000
+        check("그라데이션 각도 <a:lin ang>", 'ang="18900000"' in pxml,
+              (pxml.split("<a:lin")[1][:40] if "<a:lin" in pxml else "none"))
+        check("글머리 buChar 3개", pxml.count("<a:buChar") == 3, str(pxml.count("<a:buChar")))
+        check("자간 spc 속성", 'spc="150"' in pxml, "")
+        check("드롭섀도 outerShdw", "<a:outerShdw" in pxml, "")
 
         check("콘솔 에러 없음", errors == [], str(errors[:3]))
         browser.close()

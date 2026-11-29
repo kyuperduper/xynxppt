@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Run the whole verification suite with the browser paths this environment needs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+ROOT="$(cd .. && pwd)"
+if [[ -d "${ROOT}/.playwright" ]]; then
+  export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-${ROOT}/.playwright}"
+fi
+if [[ -d "${ROOT}/libextract" ]]; then
+  export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:${ROOT}/libextract/usr/lib/x86_64-linux-gnu:${ROOT}/libextract/lib/x86_64-linux-gnu"
+fi
+
+echo "── E2E (Playwright) ──────────────────────────────"
+python3 tests/test_e2e.py
+
+echo
+echo "── Export verification (OOXML + python-pptx) ─────"
+python3 tests/test_export.py
+
+echo
+echo "── PPTX structure check ──────────────────────────"
+python3 tests/verify_pptx.py tests/out/verify-parity.pptx \
+  --slides 1 --tables 1 --charts 1 --groups 1 --gradients 1 \
+  --notes "발표자 노트입니다" --text "표 · 차트 · 그룹"

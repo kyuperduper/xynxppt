@@ -2,16 +2,16 @@
 (function (FD) {
   'use strict';
 
-  var STORAGE_KEY = 'figdeck.doc.v1';
-
   FD.state = {
     mode: 'focus',          // 'focus' | 'grid'
     currentSlideId: null,
     selection: [],          // element ids on the current slide
+    cellSel: null,          // { el, r, c } — selected table cell
     tool: 'select',
     zoom: 1,
     pan: { x: 0, y: 0 },
-    spaceDown: false
+    spaceDown: false,
+    notesOpen: false
   };
 
   /* ────────────────────────────── element factory ────────────────────────────── */
@@ -24,9 +24,13 @@
       rotation: 0,
       opacity: 1,
       fill: type === 'text' || type === 'line' ? null : '#7B61FF',
+      fillType: 'solid',
+      gradient: { from: '#6E5BFF', to: '#2FBF8F', angle: 90 },
       stroke: null,
       strokeWidth: 0,
       radius: 0,
+      shape: 'rect',
+      shadow: { on: false, color: '#101828', opacity: 0.35, blur: 18, dx: 0, dy: 8 },
       text: '',
       fontFamily: 'Noto Sans KR',
       fontSize: 32,
@@ -35,6 +39,8 @@
       valign: 'top',
       color: '#101828',
       lineHeight: 1.25,
+      letterSpacing: 0,
+      bullet: false,
       src: null,
       arrow: false,
       locked: false,
@@ -45,15 +51,68 @@
     if (type === 'text') { base.w = 420; base.h = 64; }
     if (type === 'line') { base.fill = null; base.stroke = '#101828'; base.strokeWidth = 3; base.h = 2; }
     if (type === 'ellipse') { base.radius = 0; }
+    if (type === 'group') { base.children = []; base.fill = null; }
+    if (type === 'table') {
+      base.fill = '#FFFFFF'; base.w = 560; base.h = 300;
+      base.rows = 3; base.cols = 3;
+      base.cells = FD.tableCells(3, 3);
+      base.headerRow = true;
+      base.headerFill = '#F1F3F9';
+      base.headerColor = '#101828';
+      base.borderColor = '#D8DEE9';
+      base.borderWidth = 2;
+      base.fontSize = 18;
+      base.cellPad = 14;
+      base.valign = 'middle';
+    }
+    if (type === 'chart') {
+      base.fill = null; base.w = 560; base.h = 340;
+      base.chartType = 'bar';
+      base.labels = ['1월', '2월', '3월', '4월'];
+      base.values = [42, 68, 55, 81];
+      base.seriesName = '시리즈 1';
+      base.chartTitle = '';
+      base.showLegend = true;
+      base.palette = null;
+    }
     var el = Object.assign(base, patch || {});
     if (!el.name) el.name = FD.defaultName(el);
     return el;
   };
 
+  FD.tableCells = function (rows, cols) {
+    var cells = [];
+    for (var r = 0; r < rows; r++) {
+      var row = [];
+      for (var c = 0; c < cols; c++) {
+        row.push({ text: r === 0 ? '항목 ' + (c + 1) : '', fill: null, color: null, bold: null, align: null });
+      }
+      cells.push(row);
+    }
+    return cells;
+  };
+
+  /* fresh ids for a cloned element and everything inside it */
+  FD.reid = function (el) {
+    el.id = FD.uid('el_');
+    if (el.type === 'group' && el.children) el.children.forEach(FD.reid);
+    return el;
+  };
+
   FD.defaultName = function (el) {
-    var map = { rect: '사각형', ellipse: '원', line: '선', text: '텍스트', image: '이미지' };
+    var map = {
+      rect: '사각형', ellipse: '원', line: '선', text: '텍스트', image: '이미지',
+      table: '표', chart: '차트', group: '그룹'
+    };
+    if (el.type === 'rect' && el.shape && el.shape !== 'rect') {
+      return ({ triangle: '삼각형', diamond: '다이아몬드', star: '별', pentagon: '오각형', hexagon: '육각형' })[el.shape] || '도형';
+    }
     var t = (el.text || '').replace(/\s+/g, ' ').trim();
     if (el.type === 'text' && t) return t.length > 18 ? t.slice(0, 18) + '…' : t;
+    if (el.type === 'chart') {
+      return ({ bar: '막대 차트', line: '꺾은선 차트', pie: '원형 차트' })[el.chartType] || '차트';
+    }
+    if (el.type === 'table') return '표 ' + (el.rows || 0) + '×' + (el.cols || 0);
     return map[el.type] || '요소';
   };
 
@@ -61,7 +120,7 @@
   FD.createDoc = function () {
     var doc = {
       app: 'figdeck',
-      version: 1,
+      version: 2,
       title: 'Untitled deck',
       aspect: '16:9',
       slideW: 1280,
@@ -73,15 +132,120 @@
   };
 
   FD.blankSlide = function (doc, name) {
-    return { id: FD.uid('sl_'), name: name || '', background: '#FFFFFF', elements: [] };
+    return {
+      id: FD.uid('sl_'), name: name || '', background: '#FFFFFF', elements: [],
+      notes: '', transition: 'none'
+    };
+  };
+
+  /* ────────────────────────────── layout presets ────────────────────────────── */
+  FD.layoutPresets = [
+    { id: 'blank', label: '빈 슬라이드', desc: '아무것도 없는 캔버스' },
+    { id: 'title', label: '제목 + 부제', desc: '커버 슬라이드' },
+    { id: 'title-body', label: '제목 + 본문', desc: '본문 텍스트 1단' },
+    { id: 'two-col', label: '2단 비교', desc: '좌우로 나눈 비교' },
+    { id: 'table-summary', label: '표 + 요약', desc: '네이티브 표 + 옆 요약' },
+    { id: 'chart', label: '차트', desc: '막대 차트 + 설명' }
+  ];
+
+  FD.buildPreset = function (kind, doc) {
+    var W = doc.slideW, H = doc.slideH;
+    var slide = FD.blankSlide(doc, '');
+    var E = function (type, patch) { return FD.newElement(type, patch); };
+    var name = '';
+
+    if (kind === 'title') {
+      name = '제목 + 부제';
+      slide.background = '#0E1117';
+      slide.elements.push(E('rect', { name: 'accent', x: W * 0.07, y: H * 0.37, w: 8, h: H * 0.2, radius: 4, fill: '#6E5BFF' }));
+      slide.elements.push(E('text', {
+        name: '제목', x: W * 0.095, y: H * 0.33, w: W * 0.7, h: H * 0.24,
+        text: '발표 제목', fontSize: Math.round(W * 0.055), fontWeight: 700, color: '#F5F7FF', lineHeight: 1.1
+      }));
+      slide.elements.push(E('text', {
+        name: '부제', x: W * 0.095, y: H * 0.6, w: W * 0.6, h: H * 0.1,
+        text: '부제목을 입력하세요', fontSize: Math.round(W * 0.02), color: '#9AA4BA'
+      }));
+    } else if (kind === 'title-body') {
+      name = '제목 + 본문';
+      slide.elements.push(E('text', {
+        name: '제목', x: W * 0.07, y: H * 0.09, w: W * 0.8, h: H * 0.12,
+        text: '제목', fontSize: Math.round(W * 0.036), fontWeight: 700, color: '#101828'
+      }));
+      slide.elements.push(E('line', { name: '구분선', x: W * 0.07, y: H * 0.23, w: W * 0.1, h: 1, stroke: '#6E5BFF', strokeWidth: 4 }));
+      slide.elements.push(E('text', {
+        name: '본문', x: W * 0.07, y: H * 0.29, w: W * 0.72, h: H * 0.5,
+        text: '첫 번째 요점\n두 번째 요점\n세 번째 요점',
+        fontSize: Math.round(W * 0.019), color: '#3C4658', lineHeight: 1.6, bullet: true
+      }));
+    } else if (kind === 'two-col') {
+      name = '2단 비교';
+      slide.elements.push(E('text', {
+        name: '제목', x: W * 0.07, y: H * 0.08, w: W * 0.86, h: H * 0.11,
+        text: '2단 비교', fontSize: Math.round(W * 0.034), fontWeight: 700, color: '#101828'
+      }));
+      [0, 1].forEach(function (i) {
+        var x = W * (0.07 + i * 0.45);
+        slide.elements.push(E('rect', {
+          name: '패널 ' + (i + 1), x: x, y: H * 0.24, w: W * 0.41, h: H * 0.6, radius: 18,
+          fill: i === 0 ? '#EEF1FF' : '#E9F8F2'
+        }));
+        slide.elements.push(E('text', {
+          name: '항목 ' + (i + 1), x: x + W * 0.03, y: H * 0.29, w: W * 0.35, h: H * 0.09,
+          text: i === 0 ? '현재' : '개선', fontSize: Math.round(W * 0.026), fontWeight: 700, color: '#101828'
+        }));
+        slide.elements.push(E('text', {
+          name: '설명 ' + (i + 1), x: x + W * 0.03, y: H * 0.4, w: W * 0.35, h: H * 0.36,
+          text: i === 0 ? '문제점을 적어보세요\n둘째 줄' : '해결책을 적어보세요\n둘째 줄',
+          fontSize: Math.round(W * 0.017), color: '#4A5468', lineHeight: 1.6, bullet: true
+        }));
+      });
+    } else if (kind === 'table-summary') {
+      name = '표 + 요약';
+      slide.elements.push(E('text', {
+        name: '제목', x: W * 0.07, y: H * 0.08, w: W * 0.8, h: H * 0.1,
+        text: '분기 실적', fontSize: Math.round(W * 0.032), fontWeight: 700, color: '#101828'
+      }));
+      var tb = E('table', { name: '실적 표', x: W * 0.07, y: H * 0.23, w: W * 0.58, h: H * 0.58 });
+      tb.cells = [
+        [{ text: '구분' }, { text: 'Q1' }, { text: 'Q2' }, { text: 'Q3' }],
+        [{ text: '매출' }, { text: '120' }, { text: '185' }, { text: '240' }],
+        [{ text: '성장률' }, { text: '8%' }, { text: '12%' }, { text: '19%' }]
+      ];
+      tb.cols = 4;
+      tb.name = '실적 표';
+      slide.elements.push(tb);
+      slide.elements.push(E('rect', { name: '요약 배경', x: W * 0.69, y: H * 0.23, w: W * 0.24, h: H * 0.58, radius: 16, fill: '#F2F0FF' }));
+      slide.elements.push(E('text', {
+        name: '요약', x: W * 0.72, y: H * 0.27, w: W * 0.18, h: H * 0.5,
+        text: '핵심 요약\n· 3분기 최고치\n· 성장률 가속',
+        fontSize: Math.round(W * 0.015), color: '#3C4658', lineHeight: 1.7
+      }));
+    } else if (kind === 'chart') {
+      name = '차트';
+      slide.elements.push(E('text', {
+        name: '제목', x: W * 0.07, y: H * 0.07, w: W * 0.8, h: H * 0.1,
+        text: '월별 지표', fontSize: Math.round(W * 0.032), fontWeight: 700, color: '#101828'
+      }));
+      slide.elements.push(E('chart', { name: '월별 차트', x: W * 0.07, y: H * 0.2, w: W * 0.56, h: H * 0.66 }));
+      slide.elements.push(E('text', {
+        name: '설명', x: W * 0.67, y: H * 0.22, w: W * 0.26, h: H * 0.5,
+        text: '차트 옆 설명\n· 데이터를 편집하려면\n  인스펙터에서 수정',
+        fontSize: Math.round(W * 0.015), color: '#4A5468', lineHeight: 1.7
+      }));
+    } else {
+      name = '빈 슬라이드';
+    }
+    slide.name = name;
+    return slide;
   };
 
   /* ────────────────────────────── seed demo deck ────────────────────────────── */
   FD.seedDoc = function () {
-    var doc = { app: 'figdeck', version: 1, title: 'Product Deck', aspect: '16:9', slideW: 1280, slideH: 720, slides: [] };
+    var doc = { app: 'figdeck', version: 2, title: 'Product Deck', aspect: '16:9', slideW: 1280, slideH: 720, slides: [] };
 
     /* — slide 1 : cover — */
-    var s1 = { id: FD.uid('sl_'), name: '커버', background: '#0E1117', elements: [] };
+    var s1 = { id: FD.uid('sl_'), name: '커버', background: '#0E1117', elements: [], notes: '커버 슬라이드 — 제품 이름과 한 줄 소개를 먼저 말합니다.', transition: 'fade' };
     s1.elements.push(FD.newElement('rect', {
       name: 'accent bar', x: 88, y: 236, w: 8, h: 148, radius: 4, fill: '#6E5BFF'
     }));
@@ -106,7 +270,7 @@
     doc.slides.push(s1);
 
     /* — slide 2 : three cards — */
-    var s2 = { id: FD.uid('sl_'), name: '핵심 기능', background: '#F7F8FB', elements: [] };
+    var s2 = { id: FD.uid('sl_'), name: '핵심 기능', background: '#F7F8FB', elements: [], notes: '', transition: 'fade' };
     s2.elements.push(FD.newElement('text', {
       name: 'heading', x: 80, y: 72, w: 700, h: 60,
       text: '하나의 캔버스, 세 가지 방식', fontSize: 44, fontWeight: 700, color: '#101828'
@@ -139,7 +303,7 @@
     doc.slides.push(s2);
 
     /* — slide 3 : bars — */
-    var s3 = { id: FD.uid('sl_'), name: '지표', background: '#FFFFFF', elements: [] };
+    var s3 = { id: FD.uid('sl_'), name: '지표', background: '#FFFFFF', elements: [], notes: '마지막 달이 가장 높습니다.', transition: 'none' };
     s3.elements.push(FD.newElement('text', {
       name: 'heading', x: 80, y: 68, w: 620, h: 56,
       text: '이번 분기 사용량', fontSize: 40, fontWeight: 700, color: '#101828'
@@ -170,19 +334,17 @@
     pending: null,
 
     init: function () {
-      var loaded = null;
-      try {
-        var raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) loaded = JSON.parse(raw);
-      } catch (e) { loaded = null; }
-      if (loaded && loaded.slides && loaded.slides.length) {
-        this.doc = this.normalize(loaded);
-      } else {
-        this.doc = FD.seedDoc();
-      }
-      FD.state.currentSlideId = this.doc.slides[0].id;
-      this.save();
-      return this.doc;
+      var self = this;
+      return FD.store.loadDoc().then(function (loaded) {
+        if (loaded && loaded.slides && loaded.slides.length) {
+          self.doc = self.normalize(loaded);
+        } else {
+          self.doc = FD.seedDoc();
+        }
+        FD.state.currentSlideId = self.doc.slides[0].id;
+        self.saveNow();
+        return self.doc;
+      });
     },
 
     normalize: function (doc) {
@@ -190,15 +352,42 @@
       doc.slideH = doc.slideH || 720;
       doc.aspect = doc.aspect || '16:9';
       doc.title = doc.title || 'Untitled deck';
+      doc.version = doc.version || 2;
+      var normEl = function (el) {
+        var def = FD.newElement(el.type || 'rect');
+        var merged = Object.assign({}, def, el);
+        merged.id = el.id || def.id;
+        if (merged.type === 'group') {
+          merged.children = (el.children || []).map(normEl);
+        }
+        if (merged.type === 'table') {
+          var cells = el.cells || [];
+          var rows = Math.max(1, el.rows || cells.length || 1);
+          var cols = Math.max(1, el.cols || (cells[0] && cells[0].length) || 1);
+          merged.cells = [];
+          for (var r = 0; r < rows; r++) {
+            var row = [];
+            for (var c = 0; c < cols; c++) {
+              row.push(Object.assign({ text: '', fill: null, color: null, bold: null, align: null },
+                (cells[r] && cells[r][c]) || {}));
+            }
+            merged.cells.push(row);
+          }
+          merged.rows = rows; merged.cols = cols;
+        }
+        if (merged.type === 'chart') {
+          merged.values = (el.values || merged.values || []).map(function (v) { return parseFloat(v) || 0; });
+          merged.labels = (el.labels || merged.labels || []).map(String);
+        }
+        if (!merged.name) merged.name = FD.defaultName(merged);
+        return merged;
+      };
       doc.slides = (doc.slides || []).map(function (s) {
         s.id = s.id || FD.uid('sl_');
         s.background = s.background || '#FFFFFF';
-        s.elements = (s.elements || []).map(function (el) {
-          var def = FD.newElement(el.type || 'rect');
-          var merged = Object.assign({}, def, el);
-          merged.id = el.id || def.id;
-          return merged;
-        });
+        s.notes = s.notes || '';
+        s.transition = s.transition || 'none';
+        s.elements = (s.elements || []).map(normEl);
         return s;
       });
       if (!doc.slides.length) doc.slides.push(FD.blankSlide(doc, '슬라이드 1'));
@@ -243,12 +432,18 @@
 
     afterTimeTravel: function () {
       var ids = {};
-      this.doc.slides.forEach(function (s) { s.elements.forEach(function (e) { ids[e.id] = s.id; }); });
+      this.doc.slides.forEach(function (s) {
+        s.elements.forEach(function (e) {
+          ids[e.id] = s.id;
+          if (e.type === 'group') (e.children || []).forEach(function (c) { ids[c.id] = s.id; });
+        });
+      });
       var cur = this.slide(FD.state.currentSlideId);
       if (!cur) FD.state.currentSlideId = this.doc.slides[0].id;
       FD.state.selection = FD.state.selection.filter(function (id) {
         return ids[id] && ids[id] === FD.state.currentSlideId;
       });
+      FD.state.cellSel = null;
       this.save();
       FD.bus && FD.bus.emit('doc');
     },
@@ -256,10 +451,18 @@
     /* ---------- persistence ---------- */
     save: FD.debounce ? null : function () {},
     autosave: function () {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.doc));
+      var doc = this.doc;
+      if (!doc) return;
+      FD.store.saveDoc(doc).then(function () {
         FD.bus && FD.bus.emit('saved');
-      } catch (e) { /* quota / private mode — ignore */ }
+      }, function () {
+        FD.bus && FD.bus.emit('save-error');
+      });
+    },
+    saveNow: function () {
+      var doc = this.doc;
+      if (!doc) return;
+      FD.store.saveDoc(doc);
     },
 
     /* ---------- lookups ---------- */
@@ -277,6 +480,12 @@
         var s = this.doc.slides[i];
         for (var j = 0; j < s.elements.length; j++) {
           if (s.elements[j].id === elId) return { slide: s, el: s.elements[j], index: j };
+          var grp = s.elements[j];
+          if (grp.type === 'group') {
+            for (var k = 0; k < (grp.children || []).length; k++) {
+              if (grp.children[k].id === elId) return { slide: s, el: grp.children[k], index: k, parent: grp };
+            }
+          }
         }
       }
       return null;
@@ -292,25 +501,28 @@
     select: function (ids, slideId) {
       if (slideId && slideId !== FD.state.currentSlideId) FD.state.currentSlideId = slideId;
       FD.state.selection = (ids || []).slice();
+      if (!FD.state.selection.length) FD.state.cellSel = null;
       FD.bus && FD.bus.emit('selection');
     },
     clearSelection: function () {
       if (!FD.state.selection.length) return;
       FD.state.selection = [];
+      FD.state.cellSel = null;
       FD.bus && FD.bus.emit('selection');
     },
     setCurrentSlide: function (id) {
       if (FD.state.currentSlideId === id) return;
       FD.state.currentSlideId = id;
       FD.state.selection = [];
+      FD.state.cellSel = null;
       FD.bus && FD.bus.emit('slide');
     },
 
     /* ---------- slides ---------- */
-    addSlide: function (afterId) {
+    addSlide: function (afterId, preset) {
       var self = this, slide;
       this.tx(function () {
-        slide = FD.blankSlide(self.doc, '슬라이드 ' + (self.doc.slides.length + 1));
+        slide = preset && preset !== 'blank' ? FD.buildPreset(preset, self.doc) : FD.blankSlide(self.doc, '슬라이드 ' + (self.doc.slides.length + 1));
         var at = afterId ? self.indexOfSlide(afterId) + 1 : self.doc.slides.length;
         self.doc.slides.splice(at, 0, slide);
       });
@@ -328,7 +540,7 @@
         copy = FD.clone(src);
         copy.id = FD.uid('sl_');
         copy.name = src.name + ' 복사';
-        copy.elements.forEach(function (e) { e.id = FD.uid('el_'); });
+        copy.elements.forEach(function (e) { FD.reid(e); });
         self.doc.slides.splice(self.indexOfSlide(src.id) + 1, 0, copy);
       });
       FD.state.currentSlideId = copy.id;
@@ -371,6 +583,20 @@
       FD.bus.emit('doc');
     },
 
+    setNotes: function (id, text) {
+      var s = this.slide(id || FD.state.currentSlideId);
+      if (!s) return;
+      this.tx(function () { s.notes = text; });
+      FD.bus.emit('doc');
+    },
+
+    setTransition: function (id, kind) {
+      var s = this.slide(id || FD.state.currentSlideId);
+      if (!s) return;
+      this.tx(function () { s.transition = kind; });
+      FD.bus.emit('doc');
+    },
+
     setAspect: function (aspect) {
       var self = this;
       if (this.doc.aspect === aspect) return;
@@ -378,9 +604,10 @@
         var nextW = aspect === '4:3' ? 960 : 1280;
         var ratio = nextW / self.doc.slideW;
         self.doc.slides.forEach(function (s) {
-          s.elements.forEach(function (e) {
+          s.elements.forEach(function scale(e) {
             e.x = FD.round(e.x * ratio, 1);
             e.w = FD.round(e.w * ratio, 1);
+            if (e.children) e.children.forEach(scale);
           });
         });
         self.doc.slideW = nextW;
@@ -405,6 +632,7 @@
         s.elements = s.elements.filter(function (e) { return ids.indexOf(e.id) < 0; });
       });
       FD.state.selection = FD.state.selection.filter(function (id) { return ids.indexOf(id) < 0; });
+      FD.state.cellSel = null;
       FD.bus.emit('doc');
     },
 
@@ -415,11 +643,9 @@
       var copies = [];
       this.tx(function () {
         s.elements.filter(function (e) { return ids.indexOf(e.id) >= 0; }).forEach(function (e) {
-          var c = FD.clone(e);
-          c.id = FD.uid('el_');
+          var c = FD.reid(FD.clone(e));
           c.x = FD.round(e.x + 24, 1);
           c.y = FD.round(e.y + 24, 1);
-          c.name = e.name;
           s.elements.push(c);
           copies.push(c);
         });
@@ -431,7 +657,7 @@
 
     reorder: function (id, toFront) {
       var loc = this.locate(id);
-      if (!loc) return;
+      if (!loc || loc.parent) return;
       var self = this;
       this.tx(function () {
         var arr = loc.slide.elements;
@@ -450,6 +676,144 @@
       if (!loc || !target || loc.slide === target) return;
       loc.slide.elements.splice(loc.slide.elements.indexOf(el), 1);
       target.elements.push(el);
+    },
+
+    /* ---------- grouping ---------- */
+    groupSelection: function () {
+      var s = this.current();
+      if (!s) return null;
+      var ids = FD.state.selection.slice();
+      var els = s.elements.filter(function (e) { return ids.indexOf(e.id) >= 0; });
+      if (els.length < 2) { FD.toast('그룹으로 묶으려면 2개 이상 선택하세요', true); return null; }
+      var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      els.forEach(function (e) {
+        minX = Math.min(minX, e.x); minY = Math.min(minY, e.y);
+        maxX = Math.max(maxX, e.x + e.w); maxY = Math.max(maxY, e.y + e.h);
+      });
+      var bx = FD.round(minX, 1), by = FD.round(minY, 1);
+      var group = FD.newElement('group', {
+        x: bx, y: by, w: FD.round(maxX - minX, 1), h: FD.round(maxY - minY, 1),
+        name: '그룹 (' + els.length + ')'
+      });
+      group.children = els.map(function (e) {
+        var c = FD.clone(e);
+        c.x = FD.round(c.x - bx, 1);
+        c.y = FD.round(c.y - by, 1);
+        return c;
+      });
+      var topIndex = Math.max.apply(null, els.map(function (e) { return s.elements.indexOf(e); }));
+      var before = s.elements.slice(0, topIndex).filter(function (e) { return ids.indexOf(e.id) < 0; }).length;
+      this.tx(function () {
+        s.elements = s.elements.filter(function (e) { return ids.indexOf(e.id) < 0; });
+        s.elements.splice(before, 0, group);
+      });
+      FD.state.selection = [group.id];
+      FD.state.cellSel = null;
+      FD.bus.emit('doc');
+      return group;
+    },
+
+    ungroupSelection: function (ids) {
+      var self = this;
+      var s = this.current();
+      if (!s) return [];
+      ids = ids || FD.state.selection.slice();
+      var groups = s.elements.filter(function (e) { return ids.indexOf(e.id) >= 0 && e.type === 'group'; });
+      if (!groups.length) { FD.toast('그룹을 선택하세요', true); return []; }
+      var out = [];
+      this.tx(function () {
+        groups.forEach(function (g) {
+          var i = s.elements.indexOf(g);
+          var cx = g.x + g.w / 2, cy = g.y + g.h / 2;
+          var a = (g.rotation || 0) * Math.PI / 180;
+          var kids = (g.children || []).map(function (c) {
+            var k = FD.clone(c);
+            k.x = FD.round(g.x + k.x, 1);
+            k.y = FD.round(g.y + k.y, 1);
+            if (g.rotation) {
+              var kx = k.x + k.w / 2, ky = k.y + k.h / 2;
+              var nx = cx + (kx - cx) * Math.cos(a) - (ky - cy) * Math.sin(a);
+              var ny = cy + (kx - cx) * Math.sin(a) + (ky - cy) * Math.cos(a);
+              k.x = FD.round(nx - k.w / 2, 1);
+              k.y = FD.round(ny - k.h / 2, 1);
+              k.rotation = FD.round((((k.rotation || 0) + g.rotation) % 360), 1);
+            }
+            if (!k.name) k.name = FD.defaultName(k);
+            out.push(k);
+            return k;
+          });
+          s.elements.splice.apply(s.elements, [i, 1].concat(kids));
+        });
+      });
+      FD.state.selection = out.map(function (k) { return k.id; });
+      FD.state.cellSel = null;
+      FD.bus.emit('doc');
+      return out;
+    },
+
+    /* ---------- table ops ---------- */
+    tableAddRow: function (el) {
+      if (!el || el.type !== 'table') return;
+      var self = this;
+      this.tx(function () {
+        var row = [];
+        for (var c = 0; c < el.cols; c++) row.push({ text: '', fill: null, color: null, bold: null, align: null });
+        el.cells.push(row);
+        el.rows = el.cells.length;
+        el.name = FD.defaultName(el) === el.name ? el.name : el.name;
+      });
+      FD.bus.emit('doc');
+    },
+    tableDelRow: function (el) {
+      if (!el || el.type !== 'table' || el.rows <= 1) return;
+      this.tx(function () { el.cells.pop(); el.rows = el.cells.length; });
+      FD.bus.emit('doc');
+    },
+    tableAddCol: function (el) {
+      if (!el || el.type !== 'table') return;
+      this.tx(function () {
+        el.cells.forEach(function (r, i) {
+          r.push({ text: i === 0 && el.headerRow ? '항목 ' + (r.length + 1) : '', fill: null, color: null, bold: null, align: null });
+        });
+        el.cols = el.cells[0].length;
+      });
+      FD.bus.emit('doc');
+    },
+    tableDelCol: function (el) {
+      if (!el || el.type !== 'table' || el.cols <= 1) return;
+      this.tx(function () {
+        el.cells.forEach(function (r) { r.pop(); });
+        el.cols = el.cells[0].length;
+      });
+      FD.bus.emit('doc');
+    },
+    setCell: function (el, r, c, patch, commit) {
+      if (!el || el.type !== 'table' || !el.cells[r] || !el.cells[r][c]) return;
+      if (commit === false) {
+        if (!this._cellPending) { this.capture(); this._cellPending = true; }
+        Object.assign(el.cells[r][c], patch);
+        return;
+      }
+      this.tx(function () { Object.assign(el.cells[r][c], patch); });
+      FD.bus.emit('doc');
+    },
+    commitCells: function () {
+      if (!this._cellPending) return;
+      this._cellPending = false;
+      this.commit();
+      FD.bus.emit('doc');
+    },
+
+    /* ---------- chart ops ---------- */
+    setChartType: function (el, type) {
+      if (!el || el.type !== 'chart') return;
+      this.tx(function () { el.chartType = type; el.name = FD.defaultName(el); });
+      FD.bus.emit('doc');
+    },
+    setChartData: function (el, labels, values) {
+      if (!el || el.type !== 'chart') return;
+      this.tx(function () { el.labels = labels; el.values = values; });
+      FD.bus.emit('doc');
     }
   };
 

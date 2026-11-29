@@ -2,7 +2,7 @@
 (function (FD) {
   'use strict';
 
-  var present = { open: false, index: 0 };
+  var present = { open: false, index: 0, showNotes: false };
   var clipboard = null;
 
   function isTyping(e) {
@@ -33,6 +33,51 @@
     document.getElementById('btn-slide-down').addEventListener('click', function () {
       if (FD.model.moveSlide(FD.state.currentSlideId, 1)) FD.view.render();
     });
+  }
+
+  /* ───────────── layout preset popover ───────────── */
+  function bindLayoutMenu() {
+    var btn = document.getElementById('btn-layout');
+    var menu = document.getElementById('layout-menu');
+    if (!btn || !menu) return;
+    menu.innerHTML = '';
+    FD.layoutPresets.forEach(function (p) {
+      var b = document.createElement('button');
+      b.className = 'layout-item';
+      b.dataset.preset = p.id;
+      b.dataset.testid = 'layout-' + p.id;
+      b.innerHTML = '<span class="li-prev">' + layoutPreview(p.id) + '</span>' +
+        '<span class="li-txt"><b>' + FD.esc(p.label) + '</b><i>' + FD.esc(p.desc) + '</i></span>';
+      b.addEventListener('click', function () {
+        FD.model.addSlide(FD.state.currentSlideId, p.id);
+        FD.view.render();
+        FD.view.fit();
+        menu.hidden = true;
+        FD.toast('“' + p.label + '” 슬라이드를 추가했어요');
+      });
+      menu.appendChild(b);
+    });
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      menu.hidden = !menu.hidden;
+    });
+    document.addEventListener('click', function (e) {
+      if (!menu.hidden && !e.target.closest('#layout-menu') && !e.target.closest('#btn-layout')) menu.hidden = true;
+    });
+    var close = document.getElementById('layout-close');
+    if (close) close.addEventListener('click', function () { menu.hidden = true; });
+  }
+
+  function layoutPreview(kind) {
+    var rows = {
+      blank: '<i style="inset:0"></i>',
+      title: '<i style="left:14%;top:26%;width:66%;height:12%"></i><i style="left:14%;top:46%;width:44%;height:6%;opacity:.5"></i>',
+      'title-body': '<i style="left:8%;top:10%;width:52%;height:9%"></i><i style="left:8%;top:30%;width:76%;height:4%;opacity:.45"></i><i style="left:8%;top:40%;width:76%;height:4%;opacity:.45"></i><i style="left:8%;top:50%;width:60%;height:4%;opacity:.45"></i>',
+      'two-col': '<i style="left:8%;top:12%;width:44%;height:8%"></i><i style="left:8%;top:28%;width:38%;height:56%;opacity:.5"></i><i style="left:54%;top:28%;width:38%;height:56%;opacity:.5"></i>',
+      'table-summary': '<i style="left:8%;top:12%;width:40%;height:8%"></i><i style="left:8%;top:28%;width:56%;height:54%;opacity:.5"></i><i style="left:70%;top:28%;width:24%;height:54%;opacity:.35"></i>',
+      chart: '<i style="left:8%;top:12%;width:38%;height:8%"></i><i style="left:8%;top:30%;width:54%;height:52%;opacity:.5"></i><i style="left:68%;top:30%;width:24%;height:40%;opacity:.35"></i>'
+    };
+    return '<span class="prev-box">' + (rows[kind] || rows.blank) + '</span>';
   }
 
   /* ───────────── top bar ───────────── */
@@ -72,6 +117,34 @@
         FD.toast('내보내기 실패: ' + (err && err.message ? err.message : err), true);
       }).then(function () { btn.disabled = false; });
     });
+
+    /* export menu (PNG / PDF / JSON) */
+    var menuBtn = document.getElementById('btn-export-menu');
+    var menu = document.getElementById('export-menu');
+    if (menuBtn && menu) {
+      menuBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        menu.hidden = !menu.hidden;
+      });
+      document.addEventListener('click', function (e) {
+        if (!menu.hidden && !e.target.closest('#export-menu') && !e.target.closest('#btn-export-menu')) menu.hidden = true;
+      });
+      menu.querySelectorAll('[data-export]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          menu.hidden = true;
+          var kind = b.dataset.export;
+          if (kind === 'json') { FD.exporter.exportJson(); return; }
+          b.disabled = true;
+          var job = kind === 'pdf' ? FD.exporter.exportPdf() :
+            FD.exporter.exportPng(kind === 'png-all' ? 'all' : 'current');
+          Promise.resolve(job).catch(function (e) {
+            console.error(e);
+            FD.toast('내보내기 실패: ' + (e && e.message ? e.message : e), true);
+          }).then(function () { b.disabled = false; });
+        });
+      });
+    }
+
     document.getElementById('doc-title').addEventListener('change', function () {
       FD.model.doc.title = this.value || 'Untitled deck';
       FD.model.save();
@@ -79,31 +152,58 @@
     document.getElementById('image-input').addEventListener('change', function (e) {
       var f = e.target.files && e.target.files[0];
       if (!f) return;
-      var reader = new FileReader();
-      reader.onload = function () {
-        insertImage(String(reader.result));
-      };
-      reader.readAsDataURL(f);
+      FD.readFileAsDataUrl(f).then(function (src) { insertImage(src); });
       e.target.value = '';
     });
+    var svgInput = document.getElementById('svg-input');
+    if (svgInput) {
+      svgInput.addEventListener('change', function (e) {
+        var f = e.target.files && e.target.files[0];
+        if (!f) return;
+        FD.readFileAsDataUrl(f).then(function (src) { insertImage(src); FD.toast('SVG를 추가했어요'); });
+        e.target.value = '';
+      });
+    }
+    var notesBtn = document.getElementById('btn-notes');
+    if (notesBtn) notesBtn.addEventListener('click', function () { FD.view.toggleNotes(); });
+    var notesClose = document.getElementById('notes-close');
+    if (notesClose) notesClose.addEventListener('click', function () { FD.view.toggleNotes(false); });
+    var notesInput = document.getElementById('notes-input');
+    if (notesInput) {
+      notesInput.addEventListener('input', function () {
+        var s = FD.model.current();
+        if (s) s.notes = notesInput.value;
+      });
+      notesInput.addEventListener('change', function () {
+        FD.model.setNotes(FD.state.currentSlideId, notesInput.value);
+      });
+      notesInput.addEventListener('keydown', function (e) { e.stopPropagation(); });
+    }
+    var trans = document.getElementById('slide-transition');
+    if (trans) {
+      trans.addEventListener('change', function () {
+        FD.model.setTransition(FD.state.currentSlideId, trans.value);
+      });
+    }
   }
 
   function insertImage(src) {
-    var img = new Image();
-    img.onload = function () {
+    return FD.imageSize(src).then(function (info) {
       var W = FD.model.doc.slideW, H = FD.model.doc.slideH;
       var maxW = W * 0.5, maxH = H * 0.6;
-      var ratio = Math.min(maxW / img.width, maxH / img.height, 1);
-      var w = Math.round(img.width * ratio), h = Math.round(img.height * ratio);
+      var iw = info.w || 640, ih = info.h || 360;
+      var ratio = Math.min(maxW / iw, maxH / ih, 1);
+      var w = Math.round(iw * ratio), h = Math.round(ih * ratio);
       var el = FD.newElement('image', {
-        x: Math.round((W - w) / 2), y: Math.round((H - h) / 2), w: w, h: h, src: src
+        x: Math.round((W - w) / 2), y: Math.round((H - h) / 2), w: w, h: h, src: src,
+        name: /^data:image\/svg/.test(src) ? 'SVG' : '이미지'
       });
       FD.model.tx(function () { FD.model.addElement(el); });
       FD.model.select([el.id]);
       FD.view.render();
       FD.interact.setTool('select');
-    };
-    img.src = src;
+      return el;
+    });
   }
 
   /* ───────────── zoom bar ───────────── */
@@ -144,6 +244,8 @@
     var vw = window.innerWidth - 40, vh = window.innerHeight - 40;
     var scale = Math.min(vw / doc.slideW, vh / doc.slideH);
     var frame = document.createElement('div');
+    frame.className = 'present-frame present-' + (slide.transition || 'none');
+    frame.dataset.transition = slide.transition || 'none';
     frame.style.cssText = 'position:relative;width:' + (doc.slideW * scale) + 'px;height:' +
       (doc.slideH * scale) + 'px;overflow:hidden;border-radius:4px;background:' + slide.background;
     var canvas = FD.view.buildCanvas(slide, scale, true);
@@ -153,6 +255,17 @@
     frame.appendChild(canvas);
     stage.appendChild(frame);
     document.getElementById('present-counter').textContent = (present.index + 1) + ' / ' + doc.slides.length;
+    renderPresentNotes(slide);
+  }
+
+  function renderPresentNotes(slide) {
+    var box = document.getElementById('present-notes');
+    if (!box) return;
+    box.hidden = !present.showNotes;
+    var body = document.getElementById('present-notes-body');
+    if (body) body.textContent = (slide && slide.notes) || '이 슬라이드에는 발표자 노트가 없습니다.';
+    var tgl = document.getElementById('present-notes-toggle');
+    if (tgl) tgl.classList.toggle('active', present.showNotes);
   }
 
   function presentStep(dir) {
@@ -168,6 +281,12 @@
     document.getElementById('present').addEventListener('click', function (e) {
       if (e.target.id === 'present' || e.target.id === 'present-stage') presentStep(1);
     });
+    var tgl = document.getElementById('present-notes-toggle');
+    if (tgl) tgl.addEventListener('click', function (e) {
+      e.stopPropagation();
+      present.showNotes = !present.showNotes;
+      renderPresentNotes(FD.model.doc.slides[present.index]);
+    });
     document.addEventListener('fullscreenchange', function () {
       if (!document.fullscreenElement && present.open) closePresent();
     });
@@ -182,14 +301,13 @@
   }
 
   function pasteClipboard() {
-    if (!clipboard || !clipboard.length) return;
+    if (!clipboard || !clipboard.length) return false;
     var slide = FD.model.current();
-    if (!slide) return;
+    if (!slide) return false;
     var made = [];
     FD.model.tx(function () {
       clipboard.forEach(function (src) {
-        var c = FD.clone(src);
-        c.id = FD.uid('el_');
+        var c = FD.reid(FD.clone(src));
         c.x = FD.round(c.x + 24, 1);
         c.y = FD.round(c.y + 24, 1);
         slide.elements.push(c);
@@ -198,6 +316,33 @@
     });
     FD.model.select(made.map(function (e) { return e.id; }));
     FD.view.render();
+    return true;
+  }
+
+  /* image / svg pasted from the OS clipboard */
+  function bindPaste() {
+    document.addEventListener('paste', function (e) {
+      if (isTyping(e)) return;
+      var dt = e.clipboardData;
+      if (!dt || !dt.items) return;
+      var handled = false;
+      for (var i = 0; i < dt.items.length; i++) {
+        var it = dt.items[i];
+        if (it.kind === 'file' && /^image\//.test(it.type)) {
+          var f = it.getAsFile();
+          if (!f) continue;
+          handled = true;
+          (function (file) {
+            FD.readFileAsDataUrl(file).then(function (src) {
+              insertImage(src).then(function () {
+                FD.toast('클립보드 이미지를 붙여넣었어요');
+              });
+            });
+          })(f);
+        }
+      }
+      if (handled) e.preventDefault();
+    });
   }
 
   function nudge(dx, dy) {
@@ -216,6 +361,8 @@
   function onKeyDown(e) {
     if (e.key === 'Escape') {
       if (present.open) { closePresent(); return; }
+      var dm = document.getElementById('drive-modal');
+      if (dm && !dm.hidden) { FD.gdrive.close(); return; }
       if (FD.interact.isEditing()) { FD.interact.finishEditing(); return; }
       if (FD.state.selection.length) { FD.model.clearSelection(); return; }
       if (FD.state.tool !== 'select') FD.interact.setTool('select');
@@ -224,6 +371,11 @@
     if (present.open) {
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); presentStep(1); }
       if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); presentStep(-1); }
+      if (e.key === 'n' || e.key === 'N') {
+        e.preventDefault();
+        present.showNotes = !present.showNotes;
+        renderPresentNotes(FD.model.doc.slides[present.index]);
+      }
       return;
     }
     if (isTyping(e)) return;
@@ -231,6 +383,13 @@
     var meta = e.ctrlKey || e.metaKey;
     var key = e.key;
 
+    if (meta && (key === 'g' || key === 'G')) {
+      e.preventDefault();
+      if (e.shiftKey) FD.model.ungroupSelection();
+      else FD.model.groupSelection();
+      FD.view.render();
+      return;
+    }
     if (meta && (key === 'z' || key === 'Z')) {
       e.preventDefault();
       if (e.shiftKey) FD.model.redo(); else FD.model.undo();
@@ -249,7 +408,21 @@
       return;
     }
     if (meta && (key === 'c' || key === 'C')) { e.preventDefault(); copySelection(); return; }
-    if (meta && (key === 'v' || key === 'V')) { e.preventDefault(); pasteClipboard(); return; }
+    if (meta && (key === 'v' || key === 'V')) {
+      if (clipboard && clipboard.length) {
+        e.preventDefault();
+        pasteClipboard();
+      }
+      /* otherwise let the native paste event deliver an image from the OS clipboard */
+      return;
+    }
+    if (meta && (key === 's' || key === 'S')) {
+      e.preventDefault();
+      FD.model.saveNow();
+      FD.view.flashSaved();
+      FD.toast('저장했어요 (IndexedDB)');
+      return;
+    }
     if (meta && (key === 'a' || key === 'A')) {
       e.preventDefault();
       var s = FD.model.current();
@@ -275,7 +448,7 @@
     }
     if (key === 'Enter') {
       var el = FD.model.selectedEl();
-      if (el && el.type === 'text') {
+      if (el && FD.hasText(el) && el.type !== 'group') {
         e.preventDefault();
         var node = document.querySelector('.el[data-el="' + el.id + '"]');
         if (node) FD.interact.startEditing(el, node);
@@ -289,6 +462,9 @@
     else if (k === 'o') FD.interact.setTool('ellipse');
     else if (k === 'l') FD.interact.setTool('line');
     else if (k === 't') FD.interact.setTool('text');
+    else if (k === 'b') FD.interact.setTool('table');
+    else if (k === 'c') FD.interact.setTool('chart');
+    else if (k === 'n') FD.view.toggleNotes();
     else if (k === 'g') FD.view.setMode(FD.state.mode === 'focus' ? 'grid' : 'focus');
     else if (k === 'p') openPresent();
   }
@@ -302,61 +478,106 @@
 
   /* ───────────── boot ───────────── */
   function boot() {
-    FD.model.init();
-    FD.inspector.init();
-    FD.interact.init();
-    bindLeftPanel();
-    bindTopBar();
-    bindZoom();
-    bindPresent();
+    FD.store.open().then(function () {
+      return FD.model.init();
+    }).then(function () {
+      FD.inspector.init();
+      FD.interact.init();
+      FD.gdrive.init();
+      bindLeftPanel();
+      bindLayoutMenu();
+      bindTopBar();
+      bindZoom();
+      bindPresent();
+      bindPaste();
 
-    FD.view.zoom = FD.view.fitZoom();
-    FD.view.render();
-    FD.view.fit();
+      FD.view.zoom = FD.view.fitZoom();
+      FD.view.render();
+      FD.view.fit();
 
-    document.addEventListener('keydown', function (e) {
-      if (e.code === 'Space' && !isTyping(e)) {
-        FD.state.spaceDown = true;
-        document.body.style.cursor = 'grab';
-        if (e.target === document.body) e.preventDefault();
-      }
+      document.addEventListener('keydown', function (e) {
+        if (e.code === 'Space' && !isTyping(e)) {
+          FD.state.spaceDown = true;
+          document.body.style.cursor = 'grab';
+          if (e.target === document.body) e.preventDefault();
+        }
+      });
+      document.addEventListener('keyup', onKeyUp);
+      document.addEventListener('keydown', onKeyDown);
+
+      var resize = FD.debounce(function () {
+        if (FD.state.mode === 'grid') FD.view.render();
+        else FD.view.applyTransform();
+      }, 140);
+      window.addEventListener('resize', resize);
+
+      /* expose a small API for automation / tests */
+      window.FigDeck = {
+        version: '2.0.0',
+        getDoc: function () { return FD.clone(FD.model.doc); },
+        getState: function () {
+          return {
+            mode: FD.state.mode, currentSlideId: FD.state.currentSlideId,
+            selection: FD.state.selection.slice(), tool: FD.state.tool, zoom: FD.view.zoom,
+            cellSel: FD.state.cellSel ? { r: FD.state.cellSel.r, c: FD.state.cellSel.c } : null
+          };
+        },
+        slideIndex: function (id) { return FD.model.indexOfSlide(id); },
+        element: function (id) { var l = FD.model.locate(id); return l ? FD.clone(l.el) : null; },
+        slideOf: function (id) { var l = FD.model.locate(id); return l ? l.slide.id : null; },
+        select: function (ids, slideId) { FD.model.select(ids, slideId); },
+        setMode: function (m) { FD.view.setMode(m); },
+        setZoom: function (z) { FD.view.setZoom(z); },
+        fit: function () { FD.view.fit(); },
+        undo: function () { var r = FD.model.undo(); FD.view.render(); return r; },
+        redo: function () { var r = FD.model.redo(); FD.view.render(); return r; },
+        exportPptx: function () { return FD.exporter.exportPptx(); },
+        exportJson: function () { return FD.exporter.exportJson(); },
+        exportPng: function (which) { return FD.exporter.exportPng(which); },
+        exportPdf: function () { return FD.exporter.exportPdf(); },
+        buildPptxBlob: function () { return FD.exporter.buildBlob(); },
+        loadJsonText: function (t) { return FD.exporter.loadJsonText(t); },
+        addSlide: function (preset) { return FD.model.addSlide(FD.state.currentSlideId, preset).id; },
+        addElement: function (type, patch) {
+          var el = FD.newElement(type, patch || {});
+          FD.model.tx(function () { FD.model.addElement(el); });
+          FD.model.select([el.id]);
+          FD.view.render();
+          return FD.clone(el);
+        },
+        group: function () { var g = FD.model.groupSelection(); return g ? g.id : null; },
+        ungroup: function () { return FD.model.ungroupSelection().map(function (k) { return k.id; }); },
+        toggleNotes: function (v) { FD.view.toggleNotes(v); },
+        setTransition: function (kind) { FD.model.setTransition(FD.state.currentSlideId, kind); },
+        insertImage: insertImage,
+        storeInfo: function () {
+          return Object.assign(FD.store.info(), { bytes: JSON.stringify(FD.model.doc).length });
+        },
+        gdrive: {
+          status: function () {
+            return {
+              clientId: FD.gdrive.clientId, connected: FD.gdrive.isConnected(),
+              folderId: FD.gdrive.folderId, busy: FD.gdrive.busy, error: FD.gdrive.lastError
+            };
+          },
+          setClientId: function (id) { return FD.gdrive.saveClientId(id); },
+          setAccessToken: function (t, exp) { return FD.gdrive.setAccessToken(t, exp); },
+          open: function () { FD.gdrive.open(); },
+          close: function () { FD.gdrive.close(); },
+          connect: function () { return FD.gdrive.connect(); },
+          backup: function (opts) { return FD.gdrive.backup(opts); },
+          list: function () { return FD.gdrive.list(); },
+          restore: function (id) { return FD.gdrive.restore(id); }
+        },
+        present: { open: openPresent, close: closePresent, isOpen: function () { return present.open; } }
+      };
+      document.body.dataset.ready = '1';
+      if (FD.store.migrated) FD.toast('localStorage 문서를 IndexedDB로 옮겼어요');
+    }).catch(function (e) {
+      console.error(e);
+      FD.toast('시작 실패: ' + (e && e.message ? e.message : e), true);
+      document.body.dataset.ready = '1';
     });
-    document.addEventListener('keyup', onKeyUp);
-    document.addEventListener('keydown', onKeyDown);
-
-    var resize = FD.debounce(function () {
-      if (FD.state.mode === 'grid') FD.view.render();
-      else FD.view.applyTransform();
-    }, 140);
-    window.addEventListener('resize', resize);
-
-    /* expose a small API for automation / tests */
-    window.FigDeck = {
-      version: '1.0.0',
-      getDoc: function () { return FD.clone(FD.model.doc); },
-      getState: function () {
-        return {
-          mode: FD.state.mode, currentSlideId: FD.state.currentSlideId,
-          selection: FD.state.selection.slice(), tool: FD.state.tool, zoom: FD.view.zoom
-        };
-      },
-      slideIndex: function (id) { return FD.model.indexOfSlide(id); },
-      element: function (id) { var l = FD.model.locate(id); return l ? FD.clone(l.el) : null; },
-      slideOf: function (id) { var l = FD.model.locate(id); return l ? l.slide.id : null; },
-      select: function (ids, slideId) { FD.model.select(ids, slideId); },
-      setMode: function (m) { FD.view.setMode(m); },
-      setZoom: function (z) { FD.view.setZoom(z); },
-      fit: function () { FD.view.fit(); },
-      undo: function () { var r = FD.model.undo(); FD.view.render(); return r; },
-      redo: function () { var r = FD.model.redo(); FD.view.render(); return r; },
-      exportPptx: function () { return FD.exporter.exportPptx(); },
-      exportJson: function () { return FD.exporter.exportJson(); },
-      loadJsonText: function (t) { return FD.exporter.loadJsonText(t); },
-      addSlide: function () { return FD.model.addSlide(FD.state.currentSlideId).id; },
-      insertImage: insertImage,
-      present: { open: openPresent, close: closePresent, isOpen: function () { return present.open; } }
-    };
-    document.body.dataset.ready = '1';
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

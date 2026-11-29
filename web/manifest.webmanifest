@@ -1,0 +1,25 @@
+{
+  "name": "XynxPPT — 슬라이드 에디터",
+  "short_name": "XynxPPT",
+  "description": "피그마처럼 조작하고 네이티브 .pptx로 내보내는 웹 슬라이드 에디터. 표·차트·그룹·PDF·Google Drive 백업.",
+  "lang": "ko",
+  "dir": "ltr",
+  "start_url": "./index.html",
+  "scope": "./",
+  "id": "xynxppt",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0b0d12",
+  "theme_color": "#0b0d12",
+  "categories": ["productivity", "business", "design"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "새 프레젠테이션", "short_name": "새 덱", "url": "./index.html?new=1" }
+  ]
+}
