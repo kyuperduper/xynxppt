@@ -579,6 +579,23 @@ def file_menu_labels_and_shortcuts(page):
 
 
 @test
+def file_menu_items_open_correct_inputs(page):
+    """열기 옵션 메뉴의 각 항목이 알맞은 파일 입력을 연다."""
+    opened = []
+    page.on("filechooser", lambda fc: opened.append(fc.element.get_attribute("id") if fc.element else "?"))
+    for tid, expected in (("open-replace", "file-open-pptx"),
+                          ("open-merge", "file-merge-pptx"),
+                          ("open-json", "file-load-json")):
+        page.click("[data-testid=btn-open-menu]")
+        page.wait_for_timeout(150)
+        page.click(f"[data-testid={tid}]")
+        page.wait_for_timeout(350)
+        assert_eq(opened[-1] if opened else None, expected, f"{tid} input")
+        assert_true(page.locator("#open-menu").is_hidden(), f"{tid} closes the menu")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
 def autosave_localstorage(page):
     """새로고침해도 localStorage에서 문서가 복원된다."""
     el = first_text_el(page)
