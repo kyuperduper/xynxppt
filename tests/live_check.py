@@ -98,7 +98,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(900)
 
     version = page.evaluate("window.FigDeck ? FigDeck.version : null")
-    check("라이브 버전 2.3.0", version == "2.3.0", version)
+    check("라이브 버전 2.4.0", version == "2.4.0", version)
     check("contextmenu.js 로드", page.evaluate("typeof FD.contextMenu === 'object'"))
     check("components/actions 로드", page.evaluate("typeof FD.components === 'object' && typeof FD.actions === 'object'"))
     check("프레임 도구 버튼", page.locator("[data-testid=tool-frame]").count() == 1)
@@ -185,7 +185,7 @@ with sync_playwright() as p:
     fh = (manifest.get("file_handlers") or [{}])[0]
     check("manifest file_handlers (.pptx/.figdeck.json)",
           ".pptx" in json.dumps(fh) and "figdeck.json" in json.dumps(fh), str(fh)[:120])
-    check("FigDeck 2.3.0", page.evaluate("FigDeck.version") == "2.3.0", page.evaluate("FigDeck.version"))
+    check("FigDeck 2.4.0", page.evaluate("FigDeck.version") == "2.4.0", page.evaluate("FigDeck.version"))
 
     live_pptx = base64.b64decode(page.evaluate("""async () => {
         const blob = await FigDeck.buildPptxBlob();
