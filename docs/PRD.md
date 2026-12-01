@@ -68,7 +68,10 @@
 - 썸네일 리스트에서 클릭으로 이동.
 
 ### 6.5 저장/내보내기
-- JSON: 전체 문서 저장(다운로드) 및 불러오기(파일 선택).
+- JSON: 전체 문서 저장(다운로드) 및 불러오기(파일 선택). 상단 **열기 · 불러오기 · 저장** 라벨 버튼과
+  `Ctrl+O`(.pptx 열기) / `Ctrl+S`(JSON 저장) 단축키로 바로 실행됩니다(입력창 포커스 중에는 동작하지 않음).
+- Drive 모달: **“Google로 로그인”** 버튼이 전면, Client ID 입력·발급 안내는 “고급 설정” details 안에 접힘.
+  `gdrive.js`의 `DEFAULT_CLIENT_ID`를 채워 두면 사용자 입력 없이 바로 로그인됩니다.
 - 자동 저장: 변경 시 350ms 디바운스로 **IndexedDB**(`xynxppt-db`)에 저장. 예전 `localStorage`(`figdeck.doc.v1`) 문서는
   첫 실행에서 자동 마이그레이션.
 - Google Drive: `.json`(+옵션 `.pptx`)을 `XynxPPT Backups` 폴더에 업로드, 목록에서 복원.

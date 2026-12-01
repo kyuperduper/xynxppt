@@ -10,7 +10,14 @@
   var SLIDES_MIME = 'application/vnd.google-apps.presentation';
   var GIS_SRC = 'https://accounts.google.com/gsi/client';
 
+  /* 공용(앱 기본) OAuth Client ID 슬롯.
+     여기에 값이 들어 있으면 사용자는 Client ID를 입력하지 않고 'Google로 로그인'만
+     누르면 바로 연결됩니다. Google Cloud Console → OAuth 클라이언트 ID(웹 애플리케이션),
+     승인된 자바스크립트 원본에 https://kyuperduper.github.io 를 등록한 뒤 넣습니다. */
+  var DEFAULT_CLIENT_ID = '';
+
   var gd = {
+    DEFAULT_CLIENT_ID: DEFAULT_CLIENT_ID,
     clientId: '',
     token: null,
     tokenExpiry: 0,
@@ -24,11 +31,16 @@
     slidesError: '',
     lastExport: null,
     lastError: '',
+    /* 사용자가 넣은 값이 있으면 그것을, 없으면 앱 기본 Client ID를 쓴다. */
+    effectiveClientId: function () {
+      return String(this.clientId || DEFAULT_CLIENT_ID || '').trim();
+    },
+
     /* ───────── settings ───────── */
     loadSettings: function () {
       var self = this;
       return FD.store.getSetting('gdrive.clientId', '').then(function (id) {
-        self.clientId = id || '';
+        self.clientId = String(id || DEFAULT_CLIENT_ID || '').trim();
         return FD.store.getSetting('gdrive.token', null);
       }).then(function (t) {
         if (t && t.accessToken && t.expiry > Date.now() + 30000) {
@@ -100,14 +112,15 @@
     connect: function (opts) {
       opts = opts || {};
       var self = this;
-      if (!this.clientId) return Promise.reject(new Error('먼저 OAuth Client ID를 입력하세요'));
+      var clientId = this.effectiveClientId();
+      if (!clientId) return Promise.reject(new Error('먼저 OAuth Client ID를 입력하세요 (고급 설정)'));
       var scope = opts.allSlides ? (SCOPE + ' ' + SCOPE_ALL_SLIDES) : SCOPE;
       return this.loadGis().then(function (google) {
         return new Promise(function (resolve, reject) {
           var client;
           try {
             client = google.accounts.oauth2.initTokenClient({
-              client_id: self.clientId,
+              client_id: clientId,
               scope: scope,
               callback: function (resp) {
                 if (resp && resp.access_token) {
@@ -510,17 +523,28 @@
       var connectBtn = document.getElementById('drive-connect');
       var disconnectBtn = document.getElementById('drive-disconnect');
       var backupBtn = document.getElementById('drive-backup');
+      var clientId = this.effectiveClientId();
       if (idInput && document.activeElement !== idInput) idInput.value = this.clientId || '';
       if (status) {
         status.textContent = this.isConnected()
-          ? ('연결됨 · ' + (this.clientId || '').slice(0, 28) + (this.clientId && this.clientId.length > 28 ? '…' : ''))
-          : (this.clientId ? 'Client ID 저장됨 · 아직 연결하지 않았습니다' : 'Client ID를 입력하면 백업할 수 있어요');
+          ? ('연결됨 · ' + clientId.slice(0, 28) + (clientId.length > 28 ? '…' : ''))
+          : (clientId
+              ? (this.DEFAULT_CLIENT_ID && clientId === this.DEFAULT_CLIENT_ID
+                  ? 'Google로 로그인하면 바로 백업할 수 있어요'
+                  : 'Client ID 저장됨 · 아직 연결하지 않았습니다')
+              : '아래 “고급 설정”에서 Client ID를 넣으면 로그인할 수 있어요');
         status.className = 'drive-status' + (this.isConnected() ? ' ok' : '');
       }
       if (connectBtn) {
         connectBtn.hidden = this.isConnected();
-        connectBtn.disabled = this.busy || !this.clientId;
+        /* Client ID가 없어도 버튼은 살아 있게 두고, 누르면 고급 설정을 열어 준다 */
+        connectBtn.disabled = this.busy;
+        connectBtn.classList.toggle('need-client', !clientId);
+        connectBtn.title = clientId ? 'Google 계정으로 로그인해 Drive를 연결합니다'
+                                    : 'Client ID를 먼저 넣어야 합니다 (아래 고급 설정)';
       }
+      var defaultNote = document.getElementById('drive-default-note');
+      if (defaultNote) defaultNote.hidden = !this.DEFAULT_CLIENT_ID;
       if (disconnectBtn) disconnectBtn.hidden = !this.isConnected();
       if (backupBtn) backupBtn.disabled = this.busy || !this.isConnected();
       var err = document.getElementById('drive-error');
@@ -581,6 +605,14 @@
       });
       var connectBtn = document.getElementById('drive-connect');
       if (connectBtn) connectBtn.addEventListener('click', function () {
+        if (!self.effectiveClientId()) {
+          var adv = document.getElementById('drive-advanced');
+          if (adv) adv.open = true;
+          var idField = document.getElementById('drive-client-id');
+          if (idField) idField.focus();
+          FD.toast('아래 “고급 설정”에 Client ID를 먼저 넣어 주세요', true);
+          return;
+        }
         var allChk = document.getElementById('drive-slides-all');
         self.connect({ allSlides: !!(allChk && allChk.checked) }).then(function () {
           FD.toast('Google Drive에 연결되었습니다');

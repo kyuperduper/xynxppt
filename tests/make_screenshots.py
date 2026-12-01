@@ -354,6 +354,18 @@ def main():
         print("14-google-slides-sync.png")
         page4.context.close()
 
+        # 15 — 상단 파일 메뉴: 열기 · 불러오기 · 저장 라벨 + Ctrl+O / Ctrl+S
+        page5 = browser.new_context(viewport={"width": 1600, "height": 1000},
+                                    device_scale_factor=2).new_page()
+        page5.goto(f"http://127.0.0.1:{PORT}/index.html")
+        page5.wait_for_selector("body[data-ready='1']")
+        page5.wait_for_timeout(500)
+        page5.click("[data-testid=btn-open-menu]")
+        page5.wait_for_timeout(400)
+        page5.screenshot(path=os.path.join(SHOTS, "15-file-menu-ui.png"))
+        print("15-file-menu-ui.png")
+        page5.context.close()
+
         browser.close()
     httpd.shutdown()
 

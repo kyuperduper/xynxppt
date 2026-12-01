@@ -216,20 +216,35 @@
     var btn = document.getElementById('btn-open-menu');
     var menu = document.getElementById('open-menu');
     if (btn && menu) {
+      function setOpen(open) {
+        menu.hidden = !open;
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      }
       btn.addEventListener('click', function (e) {
         e.stopPropagation();
-        menu.hidden = !menu.hidden;
+        setOpen(menu.hidden);
       });
       document.addEventListener('click', function (e) {
-        if (!menu.hidden && !e.target.closest('#open-menu') && !e.target.closest('#btn-open-menu')) menu.hidden = true;
+        if (!menu.hidden && !e.target.closest('#open-menu') && !e.target.closest('#btn-open-menu')) setOpen(false);
+      });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && !menu.hidden) setOpen(false);
       });
       menu.querySelectorAll('[data-open-mode]').forEach(function (b) {
         b.addEventListener('click', function () {
-          menu.hidden = true;
+          setOpen(false);
           var mode = b.dataset.openMode;
-          document.getElementById(mode === 'merge' ? 'file-merge-pptx' : 'file-open-pptx').click();
+          openFileDialog(mode);
         });
       });
+      var jsonBtn = menu.querySelector('[data-open-json]');
+      if (jsonBtn) {
+        jsonBtn.addEventListener('click', function () {
+          setOpen(false);
+          var input = document.getElementById('file-load-json');
+          if (input) input.click();
+        });
+      }
     }
     var mergeInput = document.getElementById('file-merge-pptx');
     if (mergeInput) {
@@ -240,6 +255,13 @@
         e.target.value = '';
       });
     }
+  }
+
+  /* Ctrl+O / 새로 열기 — .pptx 파일 선택창 (병합은 merge 입력) */
+  function openFileDialog(mode) {
+    var input = document.getElementById(mode === 'merge' ? 'file-merge-pptx' : 'file-open-pptx');
+    if (input) input.click();
+    return !!input;
   }
 
   function bindDrop() {
@@ -439,6 +461,13 @@
   function onKeyDown(e) {
     if (e.key === 'Escape') {
       if (FD.contextMenu && FD.contextMenu.isOpen()) { FD.contextMenu.close(); return; }
+      var om = document.getElementById('open-menu');
+      if (om && !om.hidden) {
+        om.hidden = true;
+        var omBtn = document.getElementById('btn-open-menu');
+        if (omBtn) omBtn.setAttribute('aria-expanded', 'false');
+        return;
+      }
       if (present.open) { closePresent(); return; }
       var dm = document.getElementById('drive-modal');
       if (dm && !dm.hidden) { FD.gdrive.close(); return; }
@@ -523,7 +552,13 @@
       e.preventDefault();
       FD.model.saveNow();
       FD.view.flashSaved();
-      FD.toast('저장했어요 (IndexedDB)');
+      FD.exporter.exportJson();
+      FD.toast('JSON 파일로 저장했어요');
+      return;
+    }
+    if (meta && (lower === 'o')) {
+      e.preventDefault();
+      openFileDialog('replace');
       return;
     }
     if (meta && (lower === 'a')) {
@@ -654,7 +689,7 @@
 
       /* expose a small API for automation / tests */
       window.FigDeck = {
-        version: '2.3.0',
+        version: '2.4.0',
         getDoc: function () { return FD.clone(FD.model.doc); },
         getState: function () {
           return {
@@ -773,7 +808,8 @@
         gdrive: {
           status: function () {
             return {
-              clientId: FD.gdrive.clientId, connected: FD.gdrive.isConnected(),
+              clientId: FD.gdrive.effectiveClientId(), connected: FD.gdrive.isConnected(),
+              defaultClientId: FD.gdrive.DEFAULT_CLIENT_ID || '',
               folderId: FD.gdrive.folderId, busy: FD.gdrive.busy, error: FD.gdrive.lastError
             };
           },

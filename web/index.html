@@ -29,6 +29,60 @@
       </div>
     </div>
 
+    <!-- 파일: 열기 · 불러오기 · 저장 (텍스트 라벨 + 단축키 툴팁) -->
+    <div class="tb-group tb-file" role="group" aria-label="파일">
+      <label class="file-btn" for="file-open-pptx" data-testid="btn-open-pptx">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M6 3.5h7l4.5 4.5v6"/><path d="M13 3.5V8h4.5"/><path d="M6 3.5v17h5"/><path d="M15.5 13.5v7M12.8 17.8 15.5 20.5l2.7-2.7"/></svg>
+        <span class="fb-t">열기</span>
+        <span class="fb-tip" role="tooltip">PowerPoint(.pptx) 열기<kbd>Ctrl O</kbd></span>
+      </label>
+      <input id="file-open-pptx" data-testid="file-open-pptx" type="file"
+        accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/octet-stream" hidden>
+      <div class="open-group">
+        <button class="file-btn caret" id="btn-open-menu" data-testid="btn-open-menu"
+                aria-haspopup="menu" aria-expanded="false" aria-label="열기 옵션">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>
+          <span class="fb-tip tip-left" role="tooltip">열기 옵션 — 병합 · JSON 불러오기</span>
+        </button>
+        <div id="open-menu" class="popover open-menu" hidden role="menu" aria-label="열기 옵션">
+          <div class="pm-head">열기</div>
+          <button data-open-mode="replace" data-testid="open-replace" role="menuitem">
+            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M6 3.5h7l4.5 4.5v6"/><path d="M13 3.5V8h4.5"/><path d="M6 3.5v17h5"/></svg></span>
+            <span><b>새로 열기</b><i>지금 덱을 이 파일로 교체</i></span>
+            <kbd>Ctrl O</kbd>
+          </button>
+          <button data-open-mode="merge" data-testid="open-merge" role="menuitem">
+            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4.5" width="10" height="8" rx="1.4"/><rect x="11" y="10.5" width="10" height="9" rx="1.4"/><path d="M8 15.5v5M5.5 18h5" stroke-linecap="round"/></svg></span>
+            <span><b>현재 덱에 슬라이드 추가</b><i>다른 .pptx의 장을 이 덱에 병합</i></span>
+          </button>
+          <div class="pm-sep"></div>
+          <button data-open-json data-testid="open-json" role="menuitem">
+            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 6.5h6l2 2.5h9v9.5h-17z"/><path d="M12 12.5v4.5M9.8 14.7 12 12.5l2.2 2.2"/></svg></span>
+            <span><b>JSON 프로젝트 불러오기</b><i>편집 가능한 .json 원본으로 열기</i></span>
+          </button>
+        </div>
+      </div>
+      <input id="file-merge-pptx" data-testid="file-merge-pptx" type="file"
+        accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/octet-stream" hidden>
+
+      <span class="tb-sep"></span>
+
+      <label class="file-btn" for="file-load-json" data-testid="btn-load-json">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5h6l2 2.5h9v9.5h-17z"/><path d="M12 12.5v4.5M9.8 14.7 12 12.5l2.2 2.2"/></svg>
+        <span class="fb-t">불러오기</span>
+        <span class="fb-tip" role="tooltip">JSON 프로젝트 불러오기<kbd>.json</kbd></span>
+      </label>
+      <input id="file-load-json" type="file" accept="application/json,.json" hidden>
+
+      <span class="tb-sep"></span>
+
+      <button class="file-btn" id="btn-save-json" data-testid="btn-save-json">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5h10.5L19 8v11.5H5z"/><path d="M8.5 4.5v5h6v-5"/><path d="M8.5 19.5v-5h7v5"/></svg>
+        <span class="fb-t">저장</span>
+        <span class="fb-tip tip-left" role="tooltip">프로젝트를 JSON 파일로 저장<kbd>Ctrl S</kbd></span>
+      </button>
+    </div>
+
     <div class="tb-group tb-tools" role="toolbar" aria-label="도구">
       <button class="tool" data-tool="select" data-testid="tool-select" title="선택 (V)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3.5 18 11l-5.6 1.3L10.4 19z"/></svg>
@@ -94,37 +148,6 @@
       </div>
 
       <span class="tb-sep"></span>
-
-      <label class="icon-btn" for="file-open-pptx" data-testid="btn-open-pptx" title="PowerPoint(.pptx) 열기 — 기존 pptx를 불러와 편집">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M6 3.5h7l4.5 4.5v6"/><path d="M13 3.5V8h4.5"/><path d="M6 3.5v17h5"/><path d="M15.5 13.5v7M12.8 17.8 15.5 20.5l2.7-2.7"/></svg>
-      </label>
-      <input id="file-open-pptx" data-testid="file-open-pptx" type="file"
-        accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/octet-stream" hidden>
-      <div class="open-group">
-        <button class="icon-btn open-caret" id="btn-open-menu" data-testid="btn-open-menu" title="열기 옵션 — 새로 열기 / 현재 덱에 병합">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10l5 5 5-5"/></svg>
-        </button>
-        <div id="open-menu" class="popover open-menu" hidden>
-          <button data-open-mode="replace" data-testid="open-replace">
-            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M6 3.5h7l4.5 4.5v6"/><path d="M13 3.5V8h4.5"/><path d="M6 3.5v17h5"/></svg></span>
-            <span><b>새로 열기</b><i>지금 덱을 이 파일로 교체</i></span>
-          </button>
-          <button data-open-mode="merge" data-testid="open-merge">
-            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4.5" width="10" height="8" rx="1.4"/><rect x="11" y="10.5" width="10" height="9" rx="1.4"/><path d="M8 15.5v5M5.5 18h5" stroke-linecap="round"/></svg></span>
-            <span><b>현재 덱에 슬라이드 추가</b><i>다른 .pptx의 장을 이 덱에 병합</i></span>
-          </button>
-        </div>
-      </div>
-      <input id="file-merge-pptx" data-testid="file-merge-pptx" type="file"
-        accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/octet-stream" hidden>
-
-      <button class="icon-btn" id="btn-save-json" data-testid="btn-save-json" title="JSON으로 저장">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M5 4.5h10.5L19 8v11.5H5z"/><path d="M8.5 4.5v5h6v-5"/><path d="M8.5 19.5v-5h7v5"/></svg>
-      </button>
-      <label class="icon-btn" for="file-load-json" data-testid="btn-load-json" title="JSON 불러오기">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3.5 6.5h6l2 2.5h9v9.5h-17z"/><path d="M12 12.5v4.5M9.8 14.7 12 12.5l2.2 2.2"/></svg>
-      </label>
-      <input id="file-load-json" type="file" accept="application/json,.json" hidden>
 
       <button class="icon-btn" id="btn-present" data-testid="btn-present" title="발표 모드 (P)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M8 4.8 19 12 8 19.2z"/></svg>
@@ -566,38 +589,25 @@
         <button class="pop-x" id="drive-close" title="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
       <div class="modal-body">
-        <div class="drive-sec">
-          <div class="sec-label">1 · OAuth Client ID</div>
-          <div class="row">
-            <label class="fld grow"><span>ID</span><input type="text" id="drive-client-id" data-testid="drive-client-id" placeholder="000000000000-xxxx.apps.googleusercontent.com" spellcheck="false"></label>
-            <button class="txt-btn" id="drive-save-client" data-testid="drive-save-client">저장</button>
+        <!-- 한 번의 로그인으로 시작: Client ID 입력은 고급 설정 안으로 -->
+        <div class="drive-hero">
+          <div class="drive-hero-copy">
+            <b>Google 계정으로 연결</b>
+            <i>로그인 한 번이면 덱을 Drive에 백업하고 Google Slides로 변환·편집할 수 있습니다</i>
           </div>
-          <div class="drive-status" id="drive-status" data-testid="drive-status">Client ID를 입력하면 백업할 수 있어요</div>
-          <details class="drive-help">
-            <summary>Google Cloud Console에서 Client ID 만드는 방법</summary>
-            <ol>
-              <li>console.cloud.google.com → 새 프로젝트 → <b>API 및 서비스</b>에서 <b>Google Drive API</b> 사용 설정</li>
-              <li><b>OAuth 동의 화면</b> → 외부 → 앱 이름/이메일 입력 → 범위는 나중에 추가해도 됩니다</li>
-              <li><b>사용자 인증 정보</b> → <b>OAuth 클라이언트 ID 만들기</b> → 애플리케이션 유형 <b>웹 애플리케이션</b></li>
-              <li><b>승인된 자바스크립트 원본</b>에 <code>https://kyuperduper.github.io</code> 추가<br>(로컬 테스트는 <code>http://localhost:8000</code>)</li>
-              <li>발급된 <b>클라이언트 ID</b>를 위 칸에 붙여넣고 저장 → 연결</li>
-            </ol>
-            <p>이 앱은 <code>drive.file</code> 범위만 요청합니다. 앱이 직접 만든 파일 외에는 읽거나 볼 수 없습니다.</p>
-            <p>Google Slides 목록에서 <b>Drive 전체</b>를 보려면 4번의 <b>“Drive 전체 Slides 보기”</b>를 체크하고 다시 연결하세요 — 그때는 <code>drive.readonly</code>(읽기 전용)가 함께 요청됩니다.</p>
-          </details>
-        </div>
-
-        <div class="drive-sec">
-          <div class="sec-label">2 · 연결</div>
           <div class="row btns">
-            <button class="btn-primary sm" id="drive-connect" data-testid="drive-connect">Google 계정 연결</button>
+            <button class="btn-primary sm google-btn" id="drive-connect" data-testid="drive-connect">
+              <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+              <span id="drive-connect-label">Google로 로그인</span>
+            </button>
             <button class="txt-btn" id="drive-disconnect" data-testid="drive-disconnect" hidden>연결 해제</button>
           </div>
+          <div class="drive-status" id="drive-status" data-testid="drive-status">Google로 로그인하면 바로 백업할 수 있어요</div>
           <div class="drive-error" id="drive-error" hidden></div>
         </div>
 
         <div class="drive-sec">
-          <div class="sec-label">3 · 백업 / 복원</div>
+          <div class="sec-label">1 · 백업 / 복원</div>
           <div class="row btns">
             <button class="btn-primary sm" id="drive-backup" data-testid="drive-backup">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M7 18.5a4 4 0 0 1-.4-8A5.5 5.5 0 0 1 17.3 9a3.8 3.8 0 0 1 .7 7.5"/><path d="M12 13v7M9.6 15.4 12 13l2.4 2.4"/></svg>
@@ -610,7 +620,7 @@
         </div>
 
         <div class="drive-sec">
-          <div class="sec-label">4 · Google Slides</div>
+          <div class="sec-label">2 · Google Slides</div>
           <div class="row btns">
             <button class="btn-primary sm" id="drive-slides-export" data-testid="drive-slides-export" title="현재 덱을 .pptx로 만들어 Google 프레젠테이션으로 변환 업로드">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="11" rx="1.8"/><path d="M12 15.5V20M8.5 20h7"/><path d="M7 8.4h5.4M7 11.4h3.2"/></svg>
@@ -624,6 +634,29 @@
           <div class="drive-error" id="drive-slides-error" data-testid="drive-slides-error" hidden></div>
           <div class="drive-list" id="drive-slides-list" data-testid="drive-slides-list"></div>
         </div>
+
+        <details class="drive-advanced" id="drive-advanced">
+          <summary>고급 설정: 직접 Client ID 입력</summary>
+          <div class="adv-body">
+            <p class="adv-note" id="drive-default-note" hidden>이 앱에는 기본 Client ID가 설정되어 있어 입력 없이 바로 로그인할 수 있습니다.</p>
+            <div class="row">
+              <label class="fld grow"><span>ID</span><input type="text" id="drive-client-id" data-testid="drive-client-id" placeholder="000000000000-xxxx.apps.googleusercontent.com" spellcheck="false"></label>
+              <button class="txt-btn" id="drive-save-client" data-testid="drive-save-client">저장</button>
+            </div>
+            <details class="drive-help">
+              <summary>Google Cloud Console에서 Client ID 만드는 방법</summary>
+              <ol>
+                <li>console.cloud.google.com → 새 프로젝트 → <b>API 및 서비스</b>에서 <b>Google Drive API</b> 사용 설정</li>
+                <li><b>OAuth 동의 화면</b> → 외부 → 앱 이름/이메일 입력 → 범위는 나중에 추가해도 됩니다</li>
+                <li><b>사용자 인증 정보</b> → <b>OAuth 클라이언트 ID 만들기</b> → 애플리케이션 유형 <b>웹 애플리케이션</b></li>
+                <li><b>승인된 자바스크립트 원본</b>에 <code>https://kyuperduper.github.io</code> 추가<br>(로컬 테스트는 <code>http://localhost:8000</code>)</li>
+                <li>발급된 <b>클라이언트 ID</b>를 아래 칸에 붙여넣고 저장 → 다시 로그인</li>
+              </ol>
+              <p>이 앱은 <code>drive.file</code> 범위만 요청합니다. 앱이 직접 만든 파일 외에는 읽거나 볼 수 없습니다.</p>
+              <p>Google Slides 목록에서 <b>Drive 전체</b>를 보려면 <b>“Drive 전체 Slides 보기”</b>를 체크하고 다시 연결하세요 — 그때는 <code>drive.readonly</code>(읽기 전용)가 함께 요청됩니다.</p>
+            </details>
+          </div>
+        </details>
       </div>
     </div>
   </div>

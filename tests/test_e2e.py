@@ -132,6 +132,15 @@ def assert_close(a, b, tol=2.0, msg=""):
         raise AssertionError(f"{msg} — expected ~{b}, got {a}")
 
 
+def reveal_drive_client(page):
+    """Client ID 입력칸은 Drive 모달의 “고급 설정” details 안에 접혀 있다."""
+    field = page.locator("#drive-client-id")
+    if not field.is_visible():
+        page.click("#drive-advanced > summary")
+        page.wait_for_timeout(150)
+    assert_true(field.is_visible(), "advanced Client ID field revealed")
+
+
 # ─────────────────────────── tests ───────────────────────────
 
 @test
@@ -518,6 +527,55 @@ def json_round_trip(page):
     assert_eq(d["title"], "불러온 덱", "title from json")
     assert_eq(d["slides"][0]["elements"][0]["x"], 42, "element from json")
     assert_eq(page.input_value("#doc-title"), "불러온 덱", "title input synced")
+
+
+@test
+def file_menu_labels_and_shortcuts(page):
+    """상단 파일 그룹: 열기·불러오기·저장 라벨 + Ctrl+O / Ctrl+S 단축키."""
+    for tid, label in (("btn-open-pptx", "열기"), ("btn-load-json", "불러오기"), ("btn-save-json", "저장")):
+        btn = page.locator(f"[data-testid={tid}]")
+        assert_eq(btn.count(), 1, tid)
+        assert_true(btn.is_visible(), f"{tid} visible")
+        assert_eq(btn.locator(".fb-t").inner_text().strip(), label, f"{tid} text label")
+    assert_true("Ctrl O" in page.locator("[data-testid=btn-open-pptx] .fb-tip").inner_text(), "Ctrl+O tooltip")
+    assert_true("Ctrl S" in page.locator("[data-testid=btn-save-json] .fb-tip").inner_text(), "Ctrl+S tooltip")
+
+    file_box = page.locator(".tb-file").bounding_box()
+    tools_box = page.locator(".tb-tools").bounding_box()
+    assert_true(file_box["x"] + file_box["width"] <= tools_box["x"] + 1,
+                f"file group overlaps the tool palette ({file_box} vs {tools_box})")
+
+    # 열기 옵션 메뉴 — 새로 열기 / 병합 / JSON 불러오기
+    page.click("[data-testid=btn-open-menu]")
+    page.wait_for_timeout(150)
+    assert_true(page.locator("#open-menu").is_visible(), "open menu visible")
+    assert_eq(page.locator("#open-menu [data-open-mode]").count(), 2, "replace + merge")
+    assert_eq(page.locator("[data-testid=open-json]").count(), 1, "json open item")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+    assert_true(page.locator("#open-menu").is_hidden(), "Escape closes the open menu")
+
+    # Ctrl+O → .pptx 선택창 (입력창 포커스 중에는 동작하지 않는다)
+    choosers = []
+    page.on("filechooser", lambda fc: choosers.append(fc))
+    page.press("#doc-title", "Control+o")
+    page.wait_for_timeout(300)
+    assert_eq(len(choosers), 0, "Ctrl+O must stay quiet while typing in a field")
+    page.press("#doc-title", "Tab")
+    page.keyboard.press("Control+o")
+    page.wait_for_timeout(400)
+    assert_eq(len(choosers), 1, "Ctrl+O opens the .pptx file chooser")
+
+    # Ctrl+S → 프로젝트 JSON 다운로드
+    with page.expect_download() as dl:
+        page.keyboard.press("Control+s")
+    path = os.path.join(OUT, "ctrl-s.json")
+    dl.value.save_as(path)
+    data = json.load(open(path, encoding="utf-8"))
+    assert_eq(data["app"], "figdeck", "Ctrl+S saves the project json")
+    assert_eq(len(data["slides"]), 3, "slides in the saved json")
+    assert_true(page.locator("#toast").is_visible(), "save toast")
+    assert_eq(page.errors, [], "console errors")
 
 
 @test
@@ -1233,6 +1291,7 @@ def google_drive_backup_and_restore(page):
     page.click("[data-testid=btn-drive]")
     page.wait_for_timeout(250)
     assert_true(page.locator("#drive-modal").is_visible(), "drive modal")
+    reveal_drive_client(page)
     page.fill("#drive-client-id", "1234-test.apps.googleusercontent.com")
     page.click("[data-testid=drive-save-client]")
     page.wait_for_timeout(300)
@@ -1330,6 +1389,7 @@ def google_slides_export_and_import(page):
 
     page.click("[data-testid=btn-drive]")
     page.wait_for_timeout(250)
+    reveal_drive_client(page)
     page.fill("#drive-client-id", "1234-slides.apps.googleusercontent.com")
     page.click("[data-testid=drive-save-client]")
     page.wait_for_timeout(300)
@@ -1399,6 +1459,7 @@ def google_slides_all_scope_switch(page):
     page.route("https://www.googleapis.com/**", handler)
     page.click("[data-testid=btn-drive]")
     page.wait_for_timeout(200)
+    reveal_drive_client(page)
     page.fill("#drive-client-id", "1234-all.apps.googleusercontent.com")
     page.click("[data-testid=drive-save-client]")
     page.wait_for_timeout(250)
@@ -1557,6 +1618,38 @@ def pwa_file_handlers_and_launch_queue(page):
     }""")
     page.wait_for_function("() => FigDeck.getDoc().title === '런칭 JSON'", timeout=20000)
     assert_eq(page.evaluate("FigDeck.getDoc().slides.length"), 2, "json opened from the OS association")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def drive_modal_one_click_layout(page):
+    """Drive 모달: 'Google로 로그인'이 전면, Client ID 입력은 고급 설정 details 안에 접혀 있다."""
+    page.click("[data-testid=btn-drive]")
+    page.wait_for_timeout(250)
+    connect = page.locator("[data-testid=drive-connect]")
+    assert_true(connect.is_visible(), "connect button visible")
+    assert_eq(connect.locator("#drive-connect-label").inner_text().strip(), "Google로 로그인", "login label")
+    adv = page.locator("#drive-advanced")
+    assert_true(adv.is_visible(), "advanced summary visible")
+    assert_eq(adv.get_attribute("open"), None, "advanced section closed by default")
+    assert_true(page.locator("#drive-client-id").is_hidden(), "client id input folded away")
+    assert_eq(page.evaluate("FigDeck.gdrive.status().defaultClientId"), "", "default client id slot")
+    cb, ab = connect.bounding_box(), adv.bounding_box()
+    assert_true(cb["y"] < ab["y"], "login sits above the advanced settings")
+
+    # Client ID가 없으면 로그인 대신 고급 설정을 펼쳐 안내한다
+    page.click("[data-testid=drive-connect]")
+    page.wait_for_timeout(250)
+    assert_true(page.locator("#drive-client-id").is_visible(), "missing client id opens the advanced settings")
+    assert_true("고급 설정" in page.locator("#toast").inner_text(), page.locator("#toast").inner_text())
+
+    page.fill("#drive-client-id", "4242-ui.apps.googleusercontent.com")
+    page.click("[data-testid=drive-save-client]")
+    page.wait_for_timeout(250)
+    assert_eq(page.evaluate("FigDeck.gdrive.status().clientId"),
+              "4242-ui.apps.googleusercontent.com", "client id stored")
+    assert_true("저장됨" in page.locator("#drive-status").inner_text(), page.locator("#drive-status").inner_text())
+    page.keyboard.press("Escape")
     assert_eq(page.errors, [], "console errors")
 
 

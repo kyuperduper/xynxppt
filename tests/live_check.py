@@ -240,6 +240,9 @@ window.google = { accounts: { oauth2: { initTokenClient: function (cfg) {
     page.route("https://www.googleapis.com/**", groute)
     page.click("[data-testid=btn-drive]")
     page.wait_for_timeout(300)
+    if not page.locator("#drive-client-id").is_visible():
+        page.click("#drive-advanced > summary")
+        page.wait_for_timeout(200)
     page.fill("#drive-client-id", "1234-live.apps.googleusercontent.com")
     page.click("[data-testid=drive-save-client]")
     page.wait_for_timeout(300)

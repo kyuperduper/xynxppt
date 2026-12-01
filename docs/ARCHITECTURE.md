@@ -190,10 +190,14 @@ FD.bus   = 미니 이벤트 버스
 ## 10. Google Drive · Google Slides (`gdrive.js`)
 
 - **인증**: Google Identity Services `initTokenClient({client_id, scope:'drive.file'})` → `requestAccessToken()`.
-  GIS 스크립트는 첫 "연결" 클릭에서 지연 로드합니다(앱 부팅 시 네트워크 요청 없음).
+  GIS 스크립트는 첫 "로그인" 클릭에서 지연 로드합니다(앱 부팅 시 네트워크 요청 없음).
   토큰은 만료 시각·승인 범위와 함께 IndexedDB 설정에 저장해 새로고침 후에도 재사용합니다.
   모달의 “Drive 전체 Slides 보기”를 체크하고 연결하면 `drive.file`에 `drive.readonly`를 더해 요청합니다
   (drive.file은 앱이 만든 파일만 보이므로, Drive 전체 프레젠테이션 목록에는 읽기 전용 범위가 필요).
+- **Client ID**: `gdrive.js`의 `DEFAULT_CLIENT_ID`(공용 슬롯)와 IndexedDB에 저장된 사용자 값 중
+  비어 있지 않은 쪽을 `effectiveClientId()`로 씁니다 — 기본 값이 채워져 있으면 사용자는 입력 없이
+  모달의 **“Google로 로그인”**만 누르면 됩니다. 직접 넣는 칸은 `<details>` “고급 설정: 직접 Client ID 입력”
+  안에 접혀 있고, 값이 없으면 로그인 클릭 시 고급 설정을 펼쳐 안내합니다.
 - **폴더**: `files?q=name='XynxPPT Backups' and mimeType='application/vnd.google-apps.folder'` 조회 후 없으면 POST 생성.
   Slides 변환 파일은 `XynxPPT Slides` 폴더를 따로 씁니다.
 - **백업**: 같은 이름 파일이 있으면 `PATCH /upload/drive/v3/files/{id}?uploadType=media`,
