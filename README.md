@@ -221,6 +221,18 @@ MCP가 만든 덱 파일은 웹 에디터의 **JSON 불러오기**로도 바로 
 - 라이브: https://kyuperduper.github.io/xynxppt/
 - 저장소: https://github.com/kyuperduper/xynxppt
 
+**Cloudflare Pages (도메인 루트 서빙)** — 빌드 명령 없이 **Build output directory = `web`** 으로 지정하면
+`web/`이 `/`로 바로 서빙됩니다. `web/` 안의 모든 경로가 상대 경로라 이 배치에서도 그대로 동작하며,
+`_headers`·`_redirects`는 필요 없습니다(Cloudflare 기본값이 `Cache-Control: public, max-age=0, must-revalidate`,
+`X-Content-Type-Options: nosniff`, 올바른 `Content-Type`을 이미 줍니다).
+
+다만 Cloudflare Pages는 `/index.html` 요청을 **308로 `/`로 리다이렉트**합니다. 그래서 매니페스트의
+`start_url`·`shortcuts[].url`·`file_handlers.action`은 `./index.html` 대신 **`./`**(디렉터리 인덱스)를 쓰고,
+서비스 워커는 셸 목록에 `./index.html`을 넣지 않으며 **리다이렉트된 응답은 캐시에 넣지 않습니다**.
+리다이렉트 응답이 캐시에 들어가면 탐색 요청에 그대로 돌려주면서 `net::ERR_FAILED`로 앱이 열리지 않습니다
+(설치형 앱 시작 경로·바로가기·파일 연결이 모두 여기로 옵니다). `tests/test_cf_pages.py`가 이 동작을
+Cloudflare처럼 흉내 낸 서버로 회귀 검사합니다.
+
 ## 단축키
 
 | 키 | 동작 | 키 | 동작 |
@@ -251,8 +263,9 @@ MCP가 만든 덱 파일은 웹 에디터의 **JSON 불러오기**로도 바로 
 ## 검증
 
 ```bash
-./tests/run_all.sh            # E2E 71 + 내보내기 검증 + MCP·브리지 테스트 전부
-python3 tests/test_e2e.py     # E2E만 (67 케이스, 그중 .pptx Import·병합 7 + 우클릭·프레임·컴포넌트 10)
+./tests/run_all.sh            # E2E 74 + 루트 서빙(Cloudflare) + 내보내기 검증 + MCP·브리지 테스트 전부
+python3 tests/test_e2e.py     # E2E만 (74 케이스, 그중 .pptx Import·병합 7 + 우클릭·프레임·컴포넌트 10)
+python3 tests/test_cf_pages.py # Cloudflare Pages 루트 서빙 회귀 (308 리다이렉트 · PWA 시작 경로 · SW 캐시)
 python3 tests/test_export.py  # 다운로드 → OOXML/python-pptx 내부 검증
 python3 tests/test_mcp.py     # MCP stdio·HTTP 핸드셰이크 + 도구 12종 + export/import 라운드트립
 python3 tests/verify_pptx.py tests/out/verify-parity.pptx --tables 1 --charts 1 --groups 1 \
@@ -334,7 +347,7 @@ figdeck/                  # 저장소 이름은 xynxppt
 │  ├─ js/app.js           # 툴바·단축키·발표 모드·레이아웃 메뉴·드래그&드롭·window.FigDeck API
 │  ├─ vendor/pptxgen.bundle.js
 │  └─ vendor/jszip.min.js # 오프라인용 로컬 번들 (CDN 미사용)
-├─ tests/                 # E2E(67), 내보내기 검증, MCP, PPTX 구조 검사, 스크린샷·아이콘·외부덱 생성
+├─ tests/                 # E2E(74), 루트 서빙(Cloudflare Pages), 내보내기 검증, MCP, PPTX 구조 검사, 스크린샷·아이콘·외부덱 생성
 ├─ screenshots/
 └─ docs/PRD.md, docs/ARCHITECTURE.md
 ```

@@ -1153,6 +1153,9 @@ def pwa_manifest_and_service_worker(page):
     assert_eq(man["display"], "standalone", "standalone display")
     assert_true(len(man["icons"]) >= 2, "icons declared")
     assert_true(any(i["sizes"] == "512x512" for i in man["icons"]), "512 icon")
+    assert_eq(man["start_url"], "./", "start_url is the directory index")
+    for sc in man.get("shortcuts") or []:
+        assert_true("index.html" not in sc["url"], f"shortcut url {sc['url']}")
 
     page.wait_for_function("() => navigator.serviceWorker && navigator.serviceWorker.controller !== null || true")
     reg = page.evaluate("""async () => {
@@ -1593,7 +1596,9 @@ def pwa_file_handlers_and_launch_queue(page):
     json_exts = accept.get("application/json") or []
     assert_true(".pptx" in pptx_exts, str(accept))
     assert_true(".figdeck.json" in json_exts, str(accept))
-    assert_eq(handlers[0].get("action"), "./index.html", "handler action")
+    # 루트 서빙(Cloudflare Pages)과 하위 경로 서빙(GitHub Pages /web/) 양쪽에서
+    # 리다이렉트 없이 열리도록 디렉터리 인덱스를 쓴다 (./index.html은 Cloudflare가 308 → /)
+    assert_eq(handlers[0].get("action"), "./", "handler action")
 
     page.add_init_script("""
         window.__launchCb = null;

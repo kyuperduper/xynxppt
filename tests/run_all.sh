@@ -15,6 +15,10 @@ echo "── E2E (Playwright) ────────────────�
 python3 tests/test_e2e.py
 
 echo
+echo "── Cloudflare Pages 루트 서빙 (Playwright) ───────"
+python3 tests/test_cf_pages.py
+
+echo
 echo "── Export verification (OOXML + python-pptx) ─────"
 python3 tests/test_export.py
 

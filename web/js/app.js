@@ -689,7 +689,7 @@
 
       /* expose a small API for automation / tests */
       window.FigDeck = {
-        version: '2.4.0',
+        version: '2.4.1',
         getDoc: function () { return FD.clone(FD.model.doc); },
         getState: function () {
           return {

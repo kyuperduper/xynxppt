@@ -4,7 +4,7 @@
   "description": "피그마처럼 조작하고 네이티브 .pptx로 내보내는 웹 슬라이드 에디터. 표·차트·그룹·PDF·Google Slides 양방향 연동·PowerPoint 바로 열기.",
   "lang": "ko",
   "dir": "ltr",
-  "start_url": "./index.html",
+  "start_url": "./",
   "scope": "./",
   "id": "xynxppt",
   "display": "standalone",
@@ -20,11 +20,11 @@
     { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
   ],
   "shortcuts": [
-    { "name": "새 프레젠테이션", "short_name": "새 덱", "url": "./index.html?new=1" }
+    { "name": "새 프레젠테이션", "short_name": "새 덱", "url": "./?new=1" }
   ],
   "file_handlers": [
     {
-      "action": "./index.html",
+      "action": "./",
       "accept": {
         "application/vnd.openxmlformats-officedocument.presentationml.presentation": [".pptx"],
         "application/json": [".json", ".figdeck.json"]
