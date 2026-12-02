@@ -98,7 +98,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(900)
 
     version = page.evaluate("window.FigDeck ? FigDeck.version : null")
-    check("라이브 버전 2.5.0", version == "2.5.0", version)
+    check("라이브 버전 2.6.0", version == "2.6.0", version)
     check("contextmenu.js 로드", page.evaluate("typeof FD.contextMenu === 'object'"))
     check("components/actions 로드", page.evaluate("typeof FD.components === 'object' && typeof FD.actions === 'object'"))
     check("프레임 도구 버튼", page.locator("[data-testid=tool-frame]").count() == 1)
@@ -185,7 +185,19 @@ with sync_playwright() as p:
     fh = (manifest.get("file_handlers") or [{}])[0]
     check("manifest file_handlers (.pptx/.figdeck.json)",
           ".pptx" in json.dumps(fh) and "figdeck.json" in json.dumps(fh), str(fh)[:120])
-    check("FigDeck 2.5.0", page.evaluate("FigDeck.version") == "2.5.0", page.evaluate("FigDeck.version"))
+    check("FigDeck 2.6.0", page.evaluate("FigDeck.version") == "2.6.0", page.evaluate("FigDeck.version"))
+    check("찾기·자료함·보고서 모듈 로드",
+          page.evaluate("typeof FD.findReplace === 'object' && typeof FD.library === 'object' && typeof FD.report === 'object'"))
+    page.keyboard.press("Control+h")
+    try:
+        page.wait_for_selector("[data-testid=find-modal]", state="visible", timeout=5000)
+        find_ok = True
+    except Exception:  # noqa: BLE001
+        find_ok = False
+    check("찾기 Ctrl+H", find_ok)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
+    check("자료함 버튼", page.locator("[data-testid=btn-library]").count() == 1)
 
     live_pptx = base64.b64decode(page.evaluate("""async () => {
         const blob = await FigDeck.buildPptxBlob();
