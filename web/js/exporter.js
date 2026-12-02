@@ -2,17 +2,19 @@
 (function (FD) {
   'use strict';
 
-  var PX_PER_IN = 96;          /* 1280px = 13.333in (16:9 wide), 960px = 10in (4:3) */
   var PT_PER_PX = 72 / 96;     /* 1px = 0.75pt */
-  var EMU_PER_PX = 9525;
+  var EMU_PER_PX = 9525;       /* 96px = 1in — 1280px = 13.333in (16:9 wide), 960px = 10in (4:3) */
+
+  /* 빌드 중에만 바뀌는 값 — 원본 .pptx 크기에 맞춰 슬라이드를 만들 때 씀 */
+  var emuPerPx = EMU_PER_PX;
 
   function hex6(c) {
     var h = FD.normHex(c);
     return h ? h.slice(1).toUpperCase() : '000000';
   }
-  function inch(px) { return FD.round(px / PX_PER_IN, 4); }
+  function inch(px) { return FD.round(px * emuPerPx / 914400, 5); }
   function pt(px) { return FD.round(px * PT_PER_PX, 2); }
-  function emu(px) { return Math.round(px * EMU_PER_PX); }
+  function emu(px) { return Math.round(px * emuPerPx); }
 
   function fillOf(el) {
     var transparency = Math.round((1 - (el.opacity == null ? 1 : el.opacity)) * 100);
@@ -65,16 +67,26 @@
     return el.radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect;
   }
 
-  /* build one PptxGenJS presentation object from the document */
-  function buildPresentation() {
+  /* build one PptxGenJS presentation object from the document
+   * opts.emuPerPx  — 원본 .pptx 와 같은 슬라이드 크기로 맞출 때의 px→EMU
+   * opts.layoutSize — 위 크기가 표준(16:9/4:3)이 아니면 커스텀 레이아웃으로 정의
+   */
+  function buildPresentation(opts) {
     if (typeof PptxGenJS === 'undefined') throw new Error('PptxGenJS 라이브러리를 찾을 수 없습니다');
+    opts = opts || {};
     var doc = FD.model.doc;
+    emuPerPx = opts.emuPerPx || EMU_PER_PX;
     /* 내보내기 직전 한 번 더 — 인스턴스의 개별 수정(overrides)이 자식에 반영된 상태로 나간다 */
     if (FD.components && doc && (doc.components || []).length) {
       try { FD.components.syncAll(); } catch (e) { /* 내보내기를 막지는 않는다 */ }
     }
     var pptx = new PptxGenJS();
-    pptx.layout = doc.slideW > doc.slideH * 1.4 ? 'LAYOUT_WIDE' : 'LAYOUT_4x3';
+    if (opts.layoutSize && opts.layoutSize.cx > 0 && opts.layoutSize.cy > 0) {
+      pptx.defineLayout({ name: 'FD_ORIGINAL', width: opts.layoutSize.cx / 914400, height: opts.layoutSize.cy / 914400 });
+      pptx.layout = 'FD_ORIGINAL';
+    } else {
+      pptx.layout = doc.slideW > doc.slideH * 1.4 ? 'LAYOUT_WIDE' : 'LAYOUT_4x3';
+    }
     pptx.author = 'XynxPPT';
     pptx.company = 'XynxPPT';
     pptx.title = doc.title || 'figdeck deck';
@@ -457,19 +469,60 @@
     postProcessSlide: postProcessSlide,
     safeName: safeName,
 
-    /* the raw presentation (used by tests and the Drive backup) */
-    buildBlob: function () {
-      var built = buildPresentation();
-      return built.pptx.write({ outputType: 'blob' }).then(function (blob) {
-        return pptxPost.run(blob, built.plan);
+    /* 패스스루 판정 + PptxGenJS 빌드 + OOXML 후처리 + 원본 병합 */
+    buildPackage: function (opts) {
+      opts = opts || {};
+      var self = this;
+      return FD.passthrough.prepare(FD.model.doc, opts).then(function (ctx) {
+        var built = buildPresentation({ emuPerPx: ctx.emuPerPx, layoutSize: ctx.layoutSize });
+        return built.pptx.write({ outputType: 'blob' }).then(function (blob) {
+          return pptxPost.run(blob, built.plan);
+        }).then(function (blob) {
+          if (!ctx.summary || !ctx.summary.preserved) {
+            /* 원본을 쓰지 않는 내보내기도 Content_Types 만은 실제 파트와 맞춰 둔다 */
+            return FD.passthrough.tidy(blob).then(function (clean) {
+              return { blob: clean, summary: ctx.summary };
+            });
+          }
+          return FD.passthrough.merge(blob, ctx).catch(function (err) {
+            /* 병합이 깨지면 전체 다시 생성으로 내려간다 — 내보내기 자체는 막지 않는다 */
+            console.warn('passthrough merge failed — falling back to a full rebuild', err);
+            var summary = Object.assign({}, ctx.summary, {
+              preserved: 0, rebuilt: ctx.summary.total, fallback: String((err && err.message) || err)
+            });
+            return self.buildPackage({ noPassthrough: true }).then(function (plain) {
+              return { blob: plain.blob, summary: summary };
+            });
+          });
+        });
       });
     },
 
-    exportPptx: function () {
+    /* the raw presentation (used by tests and the Drive backup) */
+    buildBlob: function (opts) {
+      return this.buildPackage(opts).then(function (res) { return res.blob; });
+    },
+
+    summaryLine: function (summary) {
+      if (!summary || !summary.total) return '';
+      if (!summary.preserved) {
+        if (summary.fallback) return '전체 새로 생성 (원본 병합 실패) · ' + summary.total + '장';
+        if (summary.reasons && summary.reasons.option) return '전체 새로 생성 (옵션) · ' + summary.total + '장';
+        if (summary.reasons && summary.reasons['no-archive']) return '';
+        return '전체 새로 생성 · ' + summary.total + '장';
+      }
+      var line = '원본 보존 ' + summary.preserved + '장 · 새로 생성 ' + summary.rebuilt + '장';
+      if (summary.reasons && summary.reasons.missing) line += ' (원본 보관 없는 장 ' + summary.reasons.missing + ') ';
+      return line;
+    },
+
+    exportPptx: function (opts) {
+      var self = this;
       var name = safeName(FD.model.doc.title) + '-' + new Date().toISOString().slice(0, 10) + '.pptx';
-      return this.buildBlob().then(function (blob) {
-        FD.downloadBlob(blob, name);
-        FD.toast('pptx 내보내기 완료 · ' + name);
+      return this.buildPackage(opts).then(function (res) {
+        FD.downloadBlob(res.blob, name);
+        var line = self.summaryLine(res.summary);
+        FD.toast('pptx 내보내기 완료' + (line ? ' · ' + line : '') + ' · ' + name);
         return name;
       });
     },

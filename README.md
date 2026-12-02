@@ -1,7 +1,8 @@
 # XynxPPT
 
 피그마처럼 조작하고, 결과물은 **네이티브 `.pptx`** 로 나오는 웹 슬라이드 에디터.
-**기존 `.pptx`도 브라우저로 그대로 불러와** 고칠 수 있고, **MCP 서버**로 Claude Code·Cursor 같은
+**기존 `.pptx`도 브라우저로 그대로 불러와** 고칠 수 있고, **고치지 않은 장은 원본 OOXML 그대로** 다시 나갑니다
+(SmartArt·차트·레이아웃 장식·그림이 사라지지 않음). **MCP 서버**로 Claude Code·Cursor 같은
 AI 도구가 덱을 만들고 `.pptx`까지 내보낼 수 있습니다. 브라우저만 있으면 되고 서버·계정·설치가 필요 없습니다
 (**PWA로 설치**하면 오프라인에서도 열립니다).
 
@@ -129,6 +130,10 @@ AI 도구가 덱을 만들고 `.pptx`까지 내보낼 수 있습니다. 브라�
   `launchQueue`로 그 파일을 받아 바로 엽니다.
 - **내보내기** — `.pptx`(네이티브 객체), **PNG**(현재 슬라이드 2배 해상도 / 전체 zip), **PDF**(전체 슬라이드, 16:9·4:3 페이지),
   `.json`(원본). 모두 브라우저에서 생성됩니다.
+- **원본 보존 패스스루 (2.7)** — `.pptx`를 열어 몇 장만 고쳐 내보내면, **건드리지 않은 장은 원본 슬라이드 XML·관계·
+  레이아웃·마스터·테마·SmartArt(dgm)·차트·미디어·노트가 바이트 그대로** 나갑니다. 순서를 바꾸거나 다른 장을 지워도
+  미수정 장은 그대로이고, 고친 장·새로 만든 장만 다시 그립니다. 내보내기 전에 **`원본 보존 N장 · 새로 생성 M장`**
+  안내가 뜨고, 필요하면 내보내기 메뉴의 **전체 새로 생성**으로 패스스루를 끌 수 있습니다.
 
 | 표 | 차트 |
 |---|---|
@@ -317,10 +322,11 @@ Google Drive 연동을 쓰려면 OAuth 클라이언트의 **승인된 JavaScript
 ## 검증
 
 ```bash
-./tests/run_all.sh            # E2E 84 + 루트 서빙(Cloudflare) + 내보내기 검증 + MCP·브리지·자료함 테스트 전부
+./tests/run_all.sh            # E2E 84 + 루트 서빙(Cloudflare) + 내보내기·원본 패스스루 검증 + MCP·브리지·자료함 테스트 전부
 python3 tests/test_e2e.py     # E2E만 (84 케이스 — 저장 안정화·복구 6, 보고서·찾기·오버라이드·자료함 4 포함)
 python3 tests/test_cf_pages.py # Cloudflare Pages 루트 서빙 회귀 (308 리다이렉트 · PWA 시작 경로 · SW 캐시)
 python3 tests/test_export.py  # 다운로드 → OOXML/python-pptx 내부 검증 (frame·instance 웹/Python 패리티)
+python3 tests/test_passthrough.py  # 3차: 미수정 슬라이드 원본 OOXML 패스스루 (SmartArt·노트·레이아웃·순서·무결성)
 python3 tests/test_mcp.py     # MCP stdio·HTTP 핸드셰이크 + 도구 12종 + 토큰·CORS + export/import 라운드트립
 python3 tests/test_library_bridge.py  # 자료함 브리지 라우트(스캔·검색·슬라이드) + 토큰·출처·경로 탈출
 python3 tests/make_library_decks.py   # 자료함 테스트용 덱 3개 (같은 제목 2버전 + 차트 덱)
@@ -342,6 +348,19 @@ E2E는 `PLAYWRIGHT_BROWSERS_PATH` / `LD_LIBRARY_PATH` 로 크로미움을 찾습
 - **복구 스냅샷** — PPTX 열기·JSON 불러오기 직전 스냅샷이 생기고 새 사본으로 복원(복원 전 상태도 다시 스냅샷)
 - **서비스 워커 캐시** — 같은 출처의 무관한 캐시가 activate 뒤에도 남고, 이전 셸 캐시는 정리됨
 - **frame·instance 패리티** — 같은 덱을 웹(PptxGenJS)과 Python(python-pptx)으로 내보내 자식 텍스트·좌표(≤1px)·배경색이 일치
+
+검증 항목(2.7 원본 패스스루):
+
+- **수정 없이 내보내기** — SmartArt·커스텀 도형·이미지·차트·노트가 든 외부 `.pptx`(5장)를 열고 그대로 내보내면
+  모든 슬라이드 XML이 **바이트 단위로 동일**하고, `ppt/diagrams/*`·노트·레이아웃(`LAYOUT-MARK`)·마스터·미디어가 그대로 따라옴
+- **1장 수정 · 순서 변경 · 1장 삭제** — 고친 장에만 변경 내용이 들어가고(①), 나머지 장은 원본 XML·SmartArt·커스텀 도형·노트가
+  그대로(②), 슬라이드 순서(`sldIdLst`)·`[Content_Types].xml`·모든 관계 Target 이 무결(③, `tests/pptx_integrity.py`)
+- **전체 새로 생성 옵션** — 패스스루를 끄면 dgm 파트 없이 4장을 다시 만들고, 그래도 유효한 패키지
+- **되돌리기** — 편집·이동·삭제를 모두 되돌리면 5장 전부 다시 미수정으로 판정되어 원본 바이트로 나감
+- **새로고침** — IndexedDB 에 보관한 원본(.pptx 바이트)으로 다시 열어도 같은 3장이 원본 그대로
+- **Python 경로** — `local/deck.py` 가 패스스루 메타가 붙은 JSON 을 정규화·내보내도 깨지지 않음
+- **보관 상한** — 원본은 4개·64MB 까지만 보관하고 오래된 것부터 정리, 정리된 원본을 쓰던 장은 다시 생성되지만
+  내보내기는 그대로 성공하고 안내에 `원본 보관 없는 장 N` 이 붙음
 
 검증 항목(2.6 덱 전체 작업):
 
@@ -418,7 +437,8 @@ figdeck/                  # 저장소 이름은 xynxppt
 │  ├─ js/interact.js      # 포인터 상태머신: 선택/이동/리사이즈/회전/그룹/셀편집/붙여넣기
 │  ├─ js/inspector.js     # 인스펙터 바인딩(채우기·그라데이션·섀도·표·차트), 정렬
 │  ├─ js/raster.js        # 슬라이드 → canvas(PNG) / JPEG 페이지 PDF 생성
-│  ├─ js/exporter.js      # PptxGenJS 매핑 + OOXML 후처리(그룹·그라데이션) + JSON
+│  ├─ js/passthrough.js   # 원본 .pptx 아카이브 · 수정 판정(digest) · OOXML 패스스루 병합
+│  ├─ js/exporter.js      # PptxGenJS 매핑 + OOXML 후처리(그룹·그라데이션) + 원본 병합 + JSON
 │  ├─ js/importer.js      # .pptx → 문서 모델 (JSZip + DOMParser, OOXML 직접 파싱) + 불러오기 보고서 수집
 │  ├─ js/report.js        # 불러오기 보고서 배너 · 슬라이드별 상세 모달 · 항목 → 슬라이드 이동
 │  ├─ js/find_replace.js  # 덱 전체 찾기·바꾸기 (텍스트·표·차트·노트, 복구 스냅샷 + 단일 Undo)
@@ -430,7 +450,7 @@ figdeck/                  # 저장소 이름은 xynxppt
 │  ├─ js/app.js           # 툴바·단축키·발표 모드·레이아웃 메뉴·드래그&드롭·window.FigDeck API
 │  ├─ vendor/pptxgen.bundle.js
 │  └─ vendor/jszip.min.js # 오프라인용 로컬 번들 (CDN 미사용)
-├─ tests/                 # E2E(84), 루트 서빙(Cloudflare Pages), 내보내기 검증, MCP, 자료함 브리지, PPTX 구조 검사, 픽스처 생성
+├─ tests/                 # E2E(84), 루트 서빙(Cloudflare Pages), 내보내기·패스스루 검증, MCP, 자료함 브리지, PPTX 구조 검사, 픽스처 생성
 ├─ screenshots/
 └─ docs/PRD.md, docs/ARCHITECTURE.md
 ```
@@ -466,6 +486,14 @@ figdeck/                  # 저장소 이름은 xynxppt
   내보낼 때 쓴 `fd-<id>` 이름은 편집용으로 되살리지 않고 내용 기반 이름으로 다시 붙입니다.
 - MCP 서버는 표준 라이브러리 + `python-pptx`만 씁니다. stdio는 줄 단위 JSON-RPC(LSP식 `Content-Length`도 허용),
   HTTP는 `POST /mcp`에 `application/json`으로 응답합니다. 덱 파일은 웹 에디터와 같은 스키마입니다.
+- **원본 패스스루**는 "무엇을 고쳤는가"를 **슬라이드 모델의 해시(digest)** 로 판정합니다. 불러올 때 슬라이드마다
+  `passthrough: {archiveId, slidePath, digest}`를 남기고(원본 `.pptx` 바이트는 IndexedDB 의 별도 `passthrough` 스토어,
+  스키마 v3 — 한 파일 24MB·전체 64MB·4개까지), 내보낼 때 모델을 정규화해 다시 해시합니다. 같으면 미수정,
+  다르면 새로 생성. 순서 이동·복제·되돌리기는 내용을 바꾸지 않으므로 자동으로 미수정으로 돌아옵니다.
+  내보낼 때는 PptxGenJS 출력 ZIP 위에 원본 `slideX.xml` 을 그대로 덮어쓰고, 그 슬라이드가 참조하는
+  레이아웃·마스터·테마·차트·dgm·미디어·노트 파트를 충돌 없는 새 번호로 복사한 뒤 **관계 Target 만** 다시 씁니다.
+  마스터는 `sldMasterIdLst` 에 등록하고, `[Content_Types].xml` 은 실제 파트 기준으로 다시 씁니다.
+  슬라이드 크기가 표준(16:9/4:3)이 아니면 PptxGenJS 레이아웃을 원본 크기로 정의해 좌표가 어긋나지 않게 합니다.
 
 ## 알려진 한계
 
@@ -478,6 +506,8 @@ figdeck/                  # 저장소 이름은 xynxppt
 - `.pptx` Import는 **보이는 것을 복원**하는 데 집중합니다. 한 문단 안의 부분 서식(일부 글자만 굵게/색)은
   첫 런 스타일로 단순화되고, 표 열 너비·행 높이는 균등으로 펴지며, SmartArt·애니메이션·전환은 무시됩니다.
   프리셋 도형 외 모양(화살표·쉐브론·프리스폼 등)은 사각형으로 근사합니다. 무엇이 바뀌었는지는 **불러오기 보고서**에 사유와 함께 남습니다.
+  다만 **고치지 않은 장은 내보낼 때 원본 그대로** 나가므로(2.7 패스스루), 이런 단순화는 실제로 손댄 장에만 적용됩니다.
+  원본 보관은 브라우저(IndexedDB) 안에만 있고, 위 용량·개수 상한을 넘으면 오래된 것부터 지워지며 그때는 해당 장을 다시 그립니다.
 - 자료함의 폴더 자동 스캔은 File System Access API가 있는 Chrome/Edge 전용입니다. Safari·Firefox에서는 파일 선택 폴더를 쓰거나
   `local/server.py --library-dir` 브리지로 같은 검색을 할 수 있습니다. 승인본 사본은 지정한 시점의 파일 내용을 보관합니다.
 - MCP `export_pptx`는 그룹을 **자식 위치를 유지한 채 평탄화**합니다(그룹 개체 자체는 내보내지 않음).

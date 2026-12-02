@@ -10,14 +10,15 @@ index.html
   ├─ vendor/jszip.min.js        JSZip 3.10.1 (오프라인 번들, Import/후처리용)
   ├─ vendor/pptxgen.bundle.js   PptxGenJS 3.12.0 (오프라인 번들)
   ├─ js/util.js                 아이콘·색·도형 경로·다운로드·토스트
-  ├─ js/store.js                IndexedDB(xynxppt-db) + localStorage v1 마이그레이션·폴백
+  ├─ js/store.js                IndexedDB(xynxppt-db, v3) + localStorage v1 마이그레이션·폴백 · 원본 .pptx 스토어
   ├─ js/chart.js                차트 지오메트리 → SVG 미리보기 / canvas 페인터 / pptx 데이터
   ├─ js/model.js                문서 모델(그룹·표·차트), 선택 상태, undo/redo, 레이아웃 프리셋
   ├─ js/view.js                 렌더러(포커스·그리드·썸네일·레이어·노트바·다중선택 박스), 이벤트 버스
   ├─ js/inspector.js            인스펙터 DOM ↔ 모델 바인딩(채우기·그라데이션·섀도·표·차트·그룹)
   ├─ js/interact.js             포인터 상태머신(선택·이동·리사이즈·다중리사이즈·회전·생성·스냅·셀/도형 텍스트 편집)
   ├─ js/raster.js               슬라이드 → canvas(PNG) / JPEG 페이지 PDF 직접 생성
-  ├─ js/exporter.js             PptxGenJS 매핑 + OOXML 후처리(그룹·그라데이션) + JSON
+  ├─ js/passthrough.js          원본 .pptx 보관 · 수정 판정(digest) · 미수정 슬라이드 OOXML 병합 내보내기
+  ├─ js/exporter.js             PptxGenJS 매핑 + OOXML 후처리(그룹·그라데이션) + 원본 병합 + JSON
   ├─ js/importer.js             .pptx(OOXML) → 문서 모델 (JSZip + DOMParser, 레이아웃 좌표 상속)
   ├─ js/gdrive.js               Google Identity Services + Drive v3 백업/복원, Google Slides 양방향 연동 + 모달
   ├─ js/local.js               로컬 브리지(localhost:4790) — .pptx를 POST /open-pptx로 보내 PowerPoint에서 열기

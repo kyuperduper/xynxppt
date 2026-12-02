@@ -441,6 +441,12 @@ body.grid-mode .view-hint{background:rgba(11,13,18,.82)}
 .export-menu .pm-ico svg{width:14px;height:14px}
 .export-menu button b{display:block;font-size:11.5px;font-weight:600;color:var(--text)}
 .export-menu button i{display:block;font-style:normal;font-size:10px;color:var(--muted)}
+.export-menu .pt-note{
+  margin:4px 2px 2px;padding:6px 8px;border-radius:6px;background:rgba(47,191,143,.09);
+  color:#7fd8b8;font-size:10px;line-height:1.45;border:1px solid rgba(47,191,143,.22);
+}
+.export-menu .pt-note b{color:#a9ecd4;font-weight:600}
+.export-menu button.pt-fresh b{color:var(--text-2)}
 
 .layout-menu{left:8px;top:calc(var(--topbar-h) + 150px);width:290px;padding:8px}
 .pop-head{display:flex;align-items:center;justify-content:space-between;padding:2px 4px 8px;font-size:10.5px;font-weight:600;color:var(--muted);letter-spacing:.05em;text-transform:uppercase}

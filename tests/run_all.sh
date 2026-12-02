@@ -23,6 +23,10 @@ echo "── Export verification (OOXML + python-pptx) ─────"
 python3 tests/test_export.py
 
 echo
+echo "── 원본 패스스루 (미수정 슬라이드 OOXML 보존) ──"
+python3 tests/test_passthrough.py
+
+echo
 echo "── PPTX structure check ──────────────────────────"
 python3 tests/verify_pptx.py tests/out/verify-parity.pptx \
   --slides 1 --tables 1 --charts 1 --groups 1 --gradients 1 \

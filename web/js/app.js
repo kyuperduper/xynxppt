@@ -67,6 +67,23 @@
     if (close) close.addEventListener('click', function () { menu.hidden = true; });
   }
 
+  /* 내보내기 메뉴 — 지금 덱에서 몇 장이 원본 그대로 나가는지 보여 준다 */
+  function refreshPassthroughNote() {
+    var note = document.querySelector('[data-testid=export-passthrough-note]');
+    var fresh = document.querySelector('[data-testid=btn-export-fresh]');
+    if (!note || !FD.passthrough || !FD.model.doc) return;
+    var c = FD.passthrough.counts();
+    if (c.preserved > 0) {
+      note.hidden = false;
+      note.innerHTML = '<b>원본 보존 ' + c.preserved + '장</b> · 새로 생성 ' + c.rebuilt + '장' +
+        '<br>건드리지 않은 장은 원본 OOXML 그대로 나갑니다.';
+      if (fresh) { fresh.hidden = false; fresh.classList.add('pt-fresh'); }
+    } else {
+      note.hidden = true;
+      if (fresh) fresh.hidden = true;
+    }
+  }
+
   function layoutPreview(kind) {
     var rows = {
       blank: '<i style="inset:0"></i>',
@@ -133,6 +150,7 @@
       menuBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         menu.hidden = !menu.hidden;
+        if (!menu.hidden) refreshPassthroughNote();
       });
       document.addEventListener('click', function (e) {
         if (!menu.hidden && !e.target.closest('#export-menu') && !e.target.closest('#btn-export-menu')) menu.hidden = true;
@@ -145,6 +163,7 @@
           b.disabled = true;
           var job;
           if (kind === 'open-local') job = FD.localBridge.openFromMenu();
+          else if (kind === 'fresh') job = FD.exporter.exportPptx({ noPassthrough: true });
           else if (kind === 'pdf') job = FD.exporter.exportPdf();
           else job = FD.exporter.exportPng(kind === 'png-all' ? 'all' : 'current');
           Promise.resolve(job).catch(function (e) {
@@ -900,7 +919,7 @@
 
       /* expose a small API for automation / tests */
       window.FigDeck = {
-        version: '2.6.0',
+        version: '2.7.0',
         getDoc: function () { return FD.clone(FD.model.doc); },
         getState: function () {
           return {
@@ -920,6 +939,24 @@
         undo: function () { var r = FD.model.undo(); FD.view.render(); return r; },
         redo: function () { var r = FD.model.redo(); FD.view.render(); return r; },
         exportPptx: function () { return FD.exporter.exportPptx(); },
+        exportPptxFresh: function () { return FD.exporter.exportPptx({ noPassthrough: true }); },
+        buildPptxPackage: function (opts) {
+          return FD.exporter.buildPackage(opts).then(function (res) {
+            return { blob: res.blob, summary: res.summary, summaryLine: FD.exporter.summaryLine(res.summary) };
+          });
+        },
+        passthrough: {
+          counts: function () { return FD.passthrough.counts(); },
+          list: function () {
+            return FD.model.doc.slides.map(function (s, i) {
+              return { index: i, name: s.name, archiveId: s.passthrough ? s.passthrough.archiveId : null,
+                slidePath: s.passthrough ? s.passthrough.slidePath : null,
+                unmodified: FD.passthrough.isUnmodified(s) };
+            });
+          },
+          archives: function () { return FD.store.ptList(); },
+          clearArchives: function () { return FD.store.ptClear(); }
+        },
         exportJson: function () { return FD.exporter.exportJson(); },
         exportPng: function (which) { return FD.exporter.exportPng(which); },
         exportPdf: function () { return FD.exporter.exportPdf(); },

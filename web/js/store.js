@@ -8,19 +8,28 @@
  *
  * 복구 기록(스냅샷): kv 저장소에 'snap.<id>'로 문서 사본을, 'snap.index'에 목록(메타)을 둡니다.
  * 최대 20개까지 보관하며 오래된 것부터 지웁니다.
+ *
+ * 원본 보관(passthrough, v3): 불러온 .pptx 바이트를 'passthrough' 스토어에 그대로 둡니다.
+ * 문서 모델은 슬라이드마다 {archiveId, slidePath, digest}만 들고, 내보낼 때 원본 XML을 꺼내 씁니다.
+ * 용량을 위해 한 파일 24MB·전체 64MB·4개까지로 제한하고 오래된 것부터 지웁니다.
  */
 (function (FD) {
   'use strict';
 
   var DB_NAME = 'xynxppt-db';
-  var DB_VERSION = 2;
+  var DB_VERSION = 3;
   var STORE = 'kv';
   var LIB_STORE = 'library';        /* 슬라이드 자료함 색인 — 본문 저장소와 분리 */
+  var PTX_STORE = 'passthrough';    /* 불러온 .pptx 원본 바이트 — 문서와 분리 */
   var LEGACY_KEY = 'figdeck.doc.v1';
   var DOC_META = 'doc.meta';
   var SNAP_PREFIX = 'snap.';
   var SNAP_INDEX = 'snap.index';
   var MAX_SNAPSHOTS = 20;
+  var PTX_INDEX = 'passthrough.index';
+  var PTX_MAX_ARCHIVES = 4;
+  var PTX_MAX_BYTES = 24 * 1024 * 1024;        /* 한 파일 */
+  var PTX_MAX_TOTAL = 64 * 1024 * 1024;        /* 전체 */
 
   function promisify(request) {
     return new Promise(function (resolve, reject) {
@@ -66,6 +75,7 @@
             lib.createIndex('tag', 'tag', { unique: false });
             lib.createIndex('sourceFile', 'sourceFile', { unique: false });
           }
+          if (!db.objectStoreNames.contains(PTX_STORE)) db.createObjectStore(PTX_STORE, { keyPath: 'id' });
         };
         req.onerror = function () { fallback(req.error); };
         req.onblocked = function () { fallback(new Error('IndexedDB blocked')); };
@@ -450,6 +460,113 @@
         req.onsuccess = function () { resolve(true); };
         req.onerror = function () { resolve(false); };
       });
+    },
+
+    /* ───────────── 원본 .pptx 보관 (passthrough) ─────────────
+     * 문서와 분리된 스토어에 바이트를 그대로 둔다. 실패해도 편집·저장은 계속 된다.
+     * 반환: {status:'ok'} | {status:'unavailable'|'too-large'|'error', error} */
+    PTX_MAX_BYTES: PTX_MAX_BYTES,
+
+    ptAvailable: function () {
+      return this.mode === 'idb' && !!this.db && this.db.objectStoreNames.contains(PTX_STORE);
+    },
+
+    _ptStore: function (mode) {
+      if (!this.ptAvailable()) return null;
+      try { return this.db.transaction(PTX_STORE, mode).objectStore(PTX_STORE); } catch (e) { return null; }
+    },
+
+    ptPut: function (id, bytes, meta) {
+      var self = this;
+      if (!id || !bytes) return Promise.resolve({ status: 'error', error: '보관할 원본이 없습니다' });
+      if (!this.ptAvailable()) return Promise.resolve({ status: 'unavailable', error: 'IndexedDB 를 쓸 수 없어 원본을 보관하지 못했습니다' });
+      if (bytes.length > PTX_MAX_BYTES) {
+        return Promise.resolve({ status: 'too-large', error: '파일이 ' + Math.round(PTX_MAX_BYTES / 1048576) + 'MB 를 넘어 원본을 보관하지 않았습니다' });
+      }
+      var os = this._ptStore('readwrite');
+      if (!os) return Promise.resolve({ status: 'error', error: 'IndexedDB 스토어를 열지 못했습니다' });
+      var entry = {
+        id: id,
+        at: new Date().toISOString(),
+        name: (meta && meta.name) || '',
+        slideCount: (meta && meta.slideCount) || 0,
+        size: bytes.length,
+        bytes: bytes
+      };
+      return new Promise(function (resolve) {
+        var req;
+        try { req = os.put(entry); } catch (e) { return resolve({ status: 'error', error: String((e && e.message) || e) }); }
+        req.onsuccess = function () { resolve({ status: 'ok' }); };
+        req.onerror = function () { resolve({ status: 'error', error: String((req.error && req.error.message) || 'IndexedDB 쓰기 실패') }); };
+      }).then(function (res) {
+        if (res.status !== 'ok') return res;
+        return self._ptIndex().then(function (list) {
+          var row = { id: id, at: entry.at, name: entry.name, size: entry.size, slideCount: entry.slideCount };
+          list = [row].concat(list.filter(function (x) { return x.id !== id; }));
+          var keep = [], total = 0;
+          list.forEach(function (x) {
+            if (keep.length >= PTX_MAX_ARCHIVES) return;
+            if (total + (x.size || 0) > PTX_MAX_TOTAL) return;
+            keep.push(x);
+            total += x.size || 0;
+          });
+          var dropped = list.filter(function (x) { return keep.indexOf(x) < 0; });
+          return Promise.all(dropped.map(function (x) {
+            return self._ptDeleteRaw(x.id);
+          })).then(function () {
+            return self.set(PTX_INDEX, keep);
+          }).then(function () { return res; });
+        }, function () { return res; });
+      });
+    },
+
+    _ptIndex: function () {
+      return this.read(PTX_INDEX).then(function (r) {
+        return (r.status === 'ok' && Array.isArray(r.value)) ? r.value : [];
+      }, function () { return []; });
+    },
+
+    ptList: function () {
+      return this._ptIndex();
+    },
+
+    ptGet: function (id) {
+      if (!id) return Promise.resolve(null);
+      var os = this._ptStore('readonly');
+      if (!os) return Promise.resolve(null);
+      return new Promise(function (resolve) {
+        var req;
+        try { req = os.get(id); } catch (e) { return resolve(null); }
+        req.onsuccess = function () { resolve(req.result || null); };
+        req.onerror = function () { resolve(null); };
+      });
+    },
+
+    _ptDeleteRaw: function (id) {
+      var os = this._ptStore('readwrite');
+      if (!os) return Promise.resolve(false);
+      return new Promise(function (resolve) {
+        var req;
+        try { req = os.delete(id); } catch (e) { return resolve(false); }
+        req.onsuccess = function () { resolve(true); };
+        req.onerror = function () { resolve(false); };
+      });
+    },
+
+    ptDelete: function (id) {
+      var self = this;
+      return this._ptDeleteRaw(id).then(function () {
+        return self._ptIndex();
+      }).then(function (list) {
+        return self.set(PTX_INDEX, list.filter(function (x) { return x.id !== id; }));
+      }).then(function () { return true; });
+    },
+
+    ptClear: function () {
+      var self = this;
+      return this._ptIndex().then(function (list) {
+        return Promise.all(list.map(function (x) { return self._ptDeleteRaw(x.id); }));
+      }).then(function () { return self.set(PTX_INDEX, []); }).then(function () { return true; });
     },
 
     /* ───────────── settings (Google client id, tokens, panel state) ───────────── */

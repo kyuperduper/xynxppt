@@ -1137,7 +1137,9 @@
         background: parseBackground(root, ctx),
         elements: [],
         notes: '',
-        transition: 'none'
+        transition: 'none',
+        /* 원본 출처 — 내보낼 때 이 슬라이드를 원본 XML 그대로 다시 쓸 수 있게 */
+        passthrough: ctx.archiveId ? { archiveId: ctx.archiveId, slidePath: path } : null
       };
       /* 이 슬라이드에서 보고할 것들 */
       ctx.repCur = { index: doc.slides.length, slideId: slide.id, slideName: slide.name, items: [] };
@@ -1235,16 +1237,55 @@
     return JSZip.loadAsync(buffer).then(function (zip) {
       if (!zip.file('ppt/presentation.xml')) {
         throw new Error('.pptx 파일이 아닙니다 — ppt/presentation.xml이 없어요');
-      }      return prepare(zip, name).then(function (ctx) {
-        var pres = parseXml(ctx.raw['ppt/presentation.xml']);
-        var presRels = readRels(zip, 'ppt/presentation.xml', ctx);
-        var doc = buildDoc(ctx, pres, presRels, name);
-        if (!doc.slides.length) throw new Error('슬라이드를 찾지 못했습니다');
-        var report = finalizeReport(ctx, doc);
-        return { doc: FD.model.normalize(doc), stats: countsOf(doc), report: report };
+      }
+      return storeArchive(buffer, name).then(function (arc) {
+        return prepare(zip, name).then(function (ctx) {
+          ctx.archiveId = arc.id;
+          ctx.archiveError = arc.reason || '';
+          var pres = parseXml(ctx.raw['ppt/presentation.xml']);
+          var presRels = readRels(zip, 'ppt/presentation.xml', ctx);
+          var doc = buildDoc(ctx, pres, presRels, name);
+          if (!doc.slides.length) throw new Error('슬라이드를 찾지 못했습니다');
+          var normalized = FD.model.normalize(doc);
+          attachSources(normalized, arc.id);
+          var report = finalizeReport(ctx, doc);
+          return {
+            doc: normalized, stats: countsOf(doc), report: report,
+            archive: { id: arc.id || null, error: arc.reason || '' }
+          };
+        });
       });
     }, function () {
       throw new Error('.pptx(zip) 파일을 열 수 없습니다 — 파일이 손상되었을 수 있어요');
+    });
+  }
+
+  /* 원본 .pptx 바이트를 IndexedDB 에 보관하고 그 id 를 돌려준다 (실패해도 불러오기는 계속) */
+  function storeArchive(buffer, name) {
+    if (!FD.store || !FD.store.ptPut) return Promise.resolve({ id: null, reason: '' });
+    var limit = FD.store.PTX_MAX_BYTES || 0;
+    var bytes = (buffer instanceof Uint8Array) ? buffer : null;
+    var size = bytes ? bytes.length : (buffer && buffer.byteLength) || 0;
+    if (limit && size > limit) {
+      return Promise.resolve({ id: null, reason: '파일이 ' + Math.round(limit / 1048576) + 'MB 를 넘어 원본을 보관하지 않았습니다' });
+    }
+    if (!bytes) bytes = new Uint8Array(buffer);
+    var id = FD.uid('arc_');
+    return FD.store.ptPut(id, bytes, { name: name || '' }).then(function (res) {
+      if (res && res.status === 'ok') return { id: id, reason: '' };
+      return { id: null, reason: (res && res.error) || '원본을 보관하지 못했습니다' };
+    }, function (err) {
+      return { id: null, reason: String((err && err.message) || err) };
+    });
+  }
+
+  /* 슬라이드마다 출처(보관 id·슬라이드 경로·내용 해시)를 붙인다 */
+  function attachSources(doc, archiveId) {
+    (doc.slides || []).forEach(function (s) {
+      var p = s.passthrough;
+      if (!archiveId || !p || !p.slidePath || !FD.passthrough) { delete s.passthrough; return; }
+      p.archiveId = archiveId;
+      p.digest = FD.passthrough.digestSlide(s);
     });
   }
 
@@ -1346,10 +1387,11 @@
         mode === 'merge' ? '슬라이드를 합치기 직전' : '연 문서로 교체하기 직전');
       return this.importFile(file).then(function (res) {
         var applied = applyDoc(res.doc, mode);
+        var warn = (res.archive && res.archive.error) ? ' · ' + res.archive.error : '';
         if (mode === 'merge') {
-          FD.toast(file.name + ' · ' + applied.added + '장을 현재 덱에 추가했어요');
+          FD.toast(file.name + ' · ' + applied.added + '장을 현재 덱에 추가했어요' + warn, !!warn);
         } else {
-          FD.toast(file.name + ' · ' + statsLine(res.stats));
+          FD.toast(file.name + ' · ' + statsLine(res.stats) + warn, !!warn);
         }
         var report = publishReport(res, applied, mode, file.name);
         return { kind: 'pptx', mode: mode, doc: res.doc, stats: res.stats, added: applied.added, report: report };
