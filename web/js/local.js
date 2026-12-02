@@ -12,6 +12,9 @@
     busy: false,
     lastResult: null,      /* 마지막 /open-pptx 응답 {ok, path, filename, bytes, launch} */
     lastError: '',
+    edit: null,            /* /edit-slide 세션 — {sessionId, slideId, index, name, path, launch, dryRun, …} */
+    EDIT_POLL_MS: 1200,
+    EDIT_MAX_MS: 3 * 60 * 60 * 1000,
 
     /* ───────── settings ───────── */
     load: function () {
@@ -148,6 +151,254 @@
       });
     },
 
+    /* ───────── 한 장 왕복 편집 (POST /edit-slide) ─────────
+     *  1) 이 슬라이드만 .pptx 로 만들어 브리지에 보낸다 → 브리지가 임시 파일로 저장하고 PowerPoint 를 연다
+     *  2) 상태 모달을 띄우고 GET /edit-slide/<id>/status 를 폴링한다
+     *  3) PowerPoint 에서 저장(Ctrl+S)해 파일이 바뀌면(GET …/file) 그 1장으로 슬라이드를 교체하고 세션을 지운다
+     *  실패해도 모달에 이유를 보여 주고 '지금 가져오기'를 다시 누를 수 있게 둔다. */
+    startSlideEdit: function (index, opts) {
+      var self = this;
+      opts = opts || {};
+      if (this.edit && !this.edit.stopped) {
+        return Promise.reject(new Error('이미 PowerPoint에서 편집 중인 슬라이드가 있습니다 — 그 창에서 가져오거나 취소하세요'));
+      }
+      var at = (typeof index === 'number' && index >= 0) ? index : FD.model.indexOfSlide(FD.state.currentSlideId);
+      var slide = FD.model.doc && FD.model.doc.slides[at];
+      if (!slide) return Promise.reject(new Error('편집할 슬라이드를 찾을 수 없습니다'));
+      var name = (FD.exporter.safeName(FD.model.doc.title) || 'xynxppt') + '-slide-' + (at + 1) + '.pptx';
+      var slideId = slide.id;
+      this.lastError = '';
+      return this.probe()
+        .then(function () {
+          return FD.exporter.singleSlideBlob(at);
+        })
+        .then(function (pack) {
+          return blobToBase64(pack.blob).then(function (b64) {
+            return fetch(self.base + '/edit-slide', {
+              method: 'POST',
+              headers: self.headers({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ name: name, data: b64, size: pack.blob.size, dryRun: !!opts.dryRun })
+            });
+          }).then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (body) {
+              if (res.status === 401) throw new Error('브리지 연결 토큰이 필요합니다 — 서버 콘솔의 token 값을 입력하세요');
+              if (res.status === 403) throw new Error('이 사이트는 브리지에서 허용되지 않은 출처입니다');
+              if (!res.ok || !body || body.ok === false) throw new Error((body && body.error) || ('브리지 오류 ' + res.status));
+              return body;
+            });
+          });
+        })
+        .then(function (body) {
+          self.edit = {
+            sessionId: body.sessionId, path: body.path || '', name: body.filename || name,
+            slideId: slideId, index: at, launch: body.launch || null, dryRun: !!body.dryRun,
+            startedAt: Date.now(), lastPoll: 0, status: body.dryRun ? 'saved' : 'waiting',
+            error: '', pulling: false, stopped: false, imported: null, timer: 0
+          };
+          self.lastResult = body;
+          self.openEditModal();
+          self.render();
+          self.schedulePoll();
+          return body;
+        })
+        .catch(function (e) {
+          self.lastError = String((e && e.message) || e);
+          self.render();
+          throw e;
+        });
+    },
+
+    schedulePoll: function (delay) {
+      var self = this;
+      var ed = this.edit;
+      if (!ed || ed.stopped) return;
+      clearTimeout(ed.timer);
+      ed.timer = setTimeout(function () { self.pollEdit(); }, delay == null ? this.EDIT_POLL_MS : delay);
+    },
+
+    pollEdit: function () {
+      var self = this;
+      var ed = this.edit;
+      if (!ed || ed.stopped) return;
+      if (Date.now() - ed.startedAt > this.EDIT_MAX_MS) {
+        ed.status = 'expired';
+        ed.error = '편집 세션이 너무 오래되었습니다 — 다시 시작해 주세요';
+        self.render();
+        return;
+      }
+      ed.lastPoll = Date.now();
+      fetch(this.base + '/edit-slide/' + encodeURIComponent(ed.sessionId) + '/status', {
+        method: 'GET', cache: 'no-store', headers: this.headers()
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          if (res.status === 404 || res.status === 410) {
+            ed.status = 'gone';
+            ed.error = '브리지가 이 편집 세션을 찾을 수 없습니다 (서버가 다시 시작됐을 수 있어요)';
+            ed.stopped = true;
+            self.render();
+            return null;
+          }
+          if (!res.ok || !body || body.ok === false) throw new Error((body && body.error) || ('브리지 오류 ' + res.status));
+          return body;
+        });
+      }).then(function (body) {
+        if (!body || !self.edit || self.edit.sessionId !== ed.sessionId) return;
+        if (body.writing && !body.changed) {
+          ed.status = 'writing';
+          self.render();
+          self.schedulePoll(700);
+          return;
+        }
+        if (body.changed) {
+          ed.status = 'changed';
+          self.render();
+          if (!ed.pulling) self.pullEdit();
+          return;
+        }
+        ed.status = ed.status === 'changed' ? 'waiting' : ed.status;
+        self.render();
+        self.schedulePoll();
+      }).catch(function (e) {
+        if (!self.edit || self.edit.stopped) return;
+        self.edit.error = String((e && e.message) || e);
+        self.edit.status = 'error';
+        self.render();
+        self.schedulePoll(3000);
+      });
+    },
+
+    /* 수정된 .pptx 를 받아 그 슬라이드를 교체하고 세션을 정리한다 */
+    pullEdit: function (opts) {
+      var self = this;
+      opts = opts || {};
+      var ed = this.edit;
+      if (!ed || ed.pulling) return Promise.resolve(null);
+      if (ed.stopped && ed.imported) return Promise.resolve(ed.imported);
+      ed.pulling = true;
+      ed.error = '';
+      var index = FD.model.indexOfSlide(ed.slideId);
+      if (index < 0) {
+        ed.pulling = false;
+        ed.status = 'error';
+        ed.error = '편집하던 슬라이드가 덱에서 사라졌습니다 — 세션을 닫습니다';
+        this.render();
+        return this.cancelEdit({ quiet: true }).then(function () { return null; });
+      }
+      return fetch(this.base + '/edit-slide/' + encodeURIComponent(ed.sessionId) + '/file', {
+        method: 'GET', cache: 'no-store', headers: this.headers()
+      }).then(function (res) {
+        if (!res.ok) {
+          return res.json().catch(function () { return {}; }).then(function (body) {
+            throw new Error((body && body.error) || ('수정된 파일을 받지 못했습니다 (브리지 ' + res.status + ')'));
+          });
+        }
+        return res.arrayBuffer();
+      }).then(function (buf) {
+        if (!buf || !buf.byteLength) throw new Error('수정된 파일이 비어 있습니다');
+        return FD.importer.replaceSlideFromPptx(index, buf, ed.name);
+      }).then(function (result) {
+        ed.imported = result;
+        ed.status = 'done';
+        ed.pulling = false;
+        ed.stopped = true;
+        clearTimeout(ed.timer);
+        FD.view.render();
+        self.render();
+        var line = '슬라이드 ' + (result.index + 1) + '을 PowerPoint 저장본으로 바꿨어요' +
+          (result.passthrough ? ' · 원본 그대로 보존' : ' · 원본 보존 없음(웹에서 다시 그림)');
+        FD.toast(line, !result.passthrough);
+        /* 세션 정리는 실패해도 결과에 영향 없음 */
+        return self.endEditSession().then(function () { return result; });
+      }).catch(function (e) {
+        ed.pulling = false;
+        ed.status = 'error';
+        ed.error = String((e && e.message) || e);
+        self.render();
+        self.schedulePoll(3000);
+        return null;
+      });
+    },
+
+    /* 서버의 임시 파일·세션 삭제 */
+    endEditSession: function () {
+      var ed = this.edit;
+      if (!ed || !ed.sessionId) return Promise.resolve(false);
+      var url = this.base + '/edit-slide/' + encodeURIComponent(ed.sessionId);
+      return fetch(url, { method: 'DELETE', headers: this.headers() }).then(function (res) {
+        return res.ok;
+      }, function () { return false; });
+    },
+
+    cancelEdit: function (opts) {
+      opts = opts || {};
+      var ed = this.edit;
+      if (!ed) { this.closeEditModal(); return Promise.resolve(false); }
+      ed.stopped = true;
+      clearTimeout(ed.timer);
+      var done = this.endEditSession();
+      this.closeEditModal();
+      this.edit = null;
+      this.render();
+      if (!opts.quiet) FD.toast('PowerPoint 편집을 취소했어요 — 이 덱은 바뀌지 않았습니다');
+      return done;
+    },
+
+    /* ── 상태 모달 ── */
+    openEditModal: function () {
+      var modal = document.getElementById('slide-edit-modal');
+      if (modal) modal.hidden = false;
+      this.render();
+    },
+    closeEditModal: function () {
+      var modal = document.getElementById('slide-edit-modal');
+      if (modal) modal.hidden = true;
+    },
+    isEditing: function () { return !!(this.edit && !this.edit.stopped); },
+
+    renderEdit: function () {
+      var ed = this.edit;
+      var modal = document.getElementById('slide-edit-modal');
+      var badge = document.querySelector('[data-testid=slide-edit-badge]');
+      var float = document.getElementById('slide-edit-float');
+      var text = document.querySelector('[data-testid=slide-edit-text]');
+      var file = document.querySelector('[data-testid=slide-edit-file]');
+      var err = document.querySelector('[data-testid=slide-edit-error]');
+      var pull = document.getElementById('slide-edit-pull');
+      var cancel = document.getElementById('slide-edit-cancel');
+
+      if (!ed) {
+        if (modal) modal.hidden = true;
+        if (float) float.hidden = true;
+        return;
+      }
+      var label = {
+        waiting: '저장 대기 중', writing: '저장 중…', changed: '저장 감지 — 가져오는 중…',
+        saved: '저장만 함 (앱 실행 없음)', done: '반영 완료', error: '오류', gone: '세션 없음', expired: '시간 초과'
+      }[ed.status] || '대기 중';
+      if (badge) { badge.textContent = label; badge.dataset.state = ed.status; }
+      if (float) {
+        var live = !ed.stopped;
+        float.hidden = !live;
+        if (live) float.textContent = 'PowerPoint 편집 중 · 슬라이드 ' + (ed.index + 1) + ' · ' + label;
+      }
+      if (text) {
+        if (ed.status === 'saved') {
+          text.innerHTML = '이 파일을 저장했습니다 — PowerPoint에서 직접 열어 고친 뒤 <b>저장(Ctrl+S)</b>하고 <b>지금 가져오기</b>를 누르세요.';
+        } else if (ed.status === 'done') {
+          text.innerHTML = 'PowerPoint에서 저장한 내용을 이 슬라이드에 반영했습니다. 원본 XML(SmartArt·서식·애니메이션)도 함께 보존됩니다.';
+        } else {
+          text.innerHTML = 'PowerPoint에서 이 슬라이드를 고치고 <b>저장(Ctrl+S)</b>하면 자동으로 반영됩니다.';
+        }
+      }
+      if (file) {
+        var where = ed.launch && ed.launch.launched ? 'PowerPoint에서 열었습니다' : '저장 위치';
+        file.textContent = '슬라이드 ' + (ed.index + 1) + ' · ' + (ed.name || '') + ' · ' + where + (ed.path ? ' · ' + ed.path : '');
+      }
+      if (err) { err.hidden = !ed.error; err.textContent = ed.error || ''; }
+      if (pull) pull.disabled = !!ed.pulling || ed.stopped;
+      if (cancel) cancel.textContent = ed.stopped ? '닫기' : '취소';
+    },
+
     render: function () {
       var status = document.getElementById('local-status');
       if (status) {
@@ -169,6 +420,7 @@
       }
       var token = document.getElementById('local-token');
       if (token && document.activeElement !== token) token.value = this.token || '';
+      this.renderEdit();
     },
 
     init: function () {
@@ -197,6 +449,22 @@
           FD.toast('아직 연결되지 않습니다 — 터미널에서 서버를 실행하세요', true);
         });
       });
+
+      /* 한 장 편집 상태 모달 */
+      var seClose = document.getElementById('slide-edit-close');
+      if (seClose) seClose.addEventListener('click', function () { self.closeEditModal(); });
+      var seModal = document.getElementById('slide-edit-modal');
+      if (seModal) seModal.addEventListener('click', function (e) { if (e.target === seModal) self.closeEditModal(); });
+      var pull = document.getElementById('slide-edit-pull');
+      if (pull) pull.addEventListener('click', function () { self.pullEdit({ manual: true }); });
+      var cancel = document.getElementById('slide-edit-cancel');
+      if (cancel) cancel.addEventListener('click', function () {
+        if (self.edit && self.edit.stopped) self.cancelEdit({ quiet: true });
+        else self.cancelEdit();
+      });
+      var float = document.getElementById('slide-edit-float');
+      if (float) float.addEventListener('click', function () { self.openEditModal(); });
+
       this.load().then(function () { self.render(); });
     }
   };

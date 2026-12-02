@@ -39,3 +39,11 @@ python3 tests/test_mcp.py
 echo
 echo "── Slide library bridge (HTTP) ───────────────────"
 python3 tests/test_library_bridge.py
+
+echo
+echo "── 한 장 PowerPoint 왕복 — 브리지 라우트 (HTTP) ──"
+python3 tests/test_slide_bridge.py
+
+echo
+echo "── 한 장 PowerPoint 왕복 — 1장 추출·교체·자동 반영 (E2E) ──"
+python3 tests/test_slide_io.py

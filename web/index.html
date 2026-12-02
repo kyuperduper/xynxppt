@@ -79,6 +79,8 @@
       </div>
       <input id="file-merge-pptx" data-testid="file-merge-pptx" type="file"
         accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/octet-stream" hidden>
+      <input id="file-replace-slide" data-testid="file-replace-slide" type="file"
+        accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/octet-stream" hidden>
 
       <span class="tb-sep"></span>
 
@@ -237,6 +239,9 @@
         <button class="mini-btn wide" id="btn-layout" data-testid="btn-layout" title="레이아웃 템플릿으로 추가">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="4.5" width="17" height="15" rx="1.8"/><path d="M3.5 9h17M11 9v10.5"/></svg>
           <span>레이아웃</span>
+        </button>
+        <button class="mini-btn" id="btn-slide-pptx" data-testid="btn-slide-pptx-edit" title="이 슬라이드를 PowerPoint에서 편집 (로컬 브리지 · 저장하면 자동 반영)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="12.5" rx="1.8"/><path d="M9.6 7.2v5.6M9.6 7.2h2.1a1.9 1.9 0 0 1 0 3.8H9.6"/><path d="M8 20h8M12 16.5V20"/></svg>
         </button>
         <button class="mini-btn" id="btn-dup-slide" data-testid="btn-dup-slide" title="슬라이드 복제">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="4" width="11" height="11" rx="1.6"/><rect x="9" y="9" width="11" height="11" rx="1.6"/></svg>
@@ -751,6 +756,32 @@
       </div>
     </div>
   </div>
+
+  <!-- 이 슬라이드만 PowerPoint에서 편집 (로컬 브리지 왕복) -->
+  <div id="slide-edit-modal" class="modal" data-testid="slide-edit-modal" hidden>
+    <div class="modal-card slide-edit-card">
+      <div class="modal-head">
+        <span class="m-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="12.5" rx="1.8"/><path d="M9.6 7.2v5.6M9.6 7.2h2.1a1.9 1.9 0 0 1 0 3.8H9.6"/><path d="M8 20h8M12 16.5V20"/></svg></span>
+        <div>
+          <b>PowerPoint에서 이 슬라이드 편집</b>
+          <i>저장(Ctrl+S)하면 이 슬라이드만 자동으로 가져옵니다 — 원본 SmartArt·서식도 그대로</i>
+        </div>
+        <button class="pop-x" id="slide-edit-close" title="닫기 (편집은 계속)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="se-badge" data-testid="slide-edit-badge" data-state="waiting">저장 대기 중</div>
+        <div class="se-text" data-testid="slide-edit-text">PowerPoint에서 이 슬라이드를 고치고 <b>저장(Ctrl+S)</b>하면 자동으로 반영됩니다.</div>
+        <div class="se-file" data-testid="slide-edit-file"></div>
+        <div class="drive-error" data-testid="slide-edit-error" hidden></div>
+        <div class="row btns se-foot">
+          <button class="btn-primary sm" id="slide-edit-pull" data-testid="slide-edit-pull">지금 가져오기</button>
+          <button class="txt-btn" id="slide-edit-cancel" data-testid="slide-edit-cancel">취소</button>
+          <span class="hint-inline">PowerPoint에서 저장하지 않고 닫았다면 이 덱은 바뀌지 않습니다.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <button id="slide-edit-float" class="se-float" data-testid="slide-edit-float" hidden></button>
 
   <!-- .pptx 불러오기 보고서 -->
   <div id="import-report-modal" class="modal" data-testid="import-report-modal" hidden>

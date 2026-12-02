@@ -121,6 +121,8 @@ AI 도구가 덱을 만들고 `.pptx`까지 내보낼 수 있습니다. 브라�
   `POST /open-pptx`로 보내고, 로컬 폴더(`local/opened`, `--open-dir`로 변경)에 저장한 뒤 OS 기본 앱
   (macOS `open` / Windows `os.startfile` / Linux `xdg-open`)으로 PowerPoint를 실행합니다.
   브리지가 없으면 실행 명령을 안내하는 모달이 뜹니다(테스트·헤드리스는 `XYNXPPT_NO_LAUNCH=1`로 저장만).
+  같은 브리지가 **한 장 왕복 편집**도 맡습니다 — `POST /edit-slide`, `GET /edit-slide/<id>/status`·`/file`,
+  `DELETE /edit-slide/<id>` (임시 세션은 `<root>/edit-sessions/<id>/`, `--edit-dir`로 변경, 8개·24시간까지).
   - **연결 토큰** — 서버를 켜면 콘솔에 `token: …`이 출력됩니다. 그 값을 웹 앱의 브리지 창에 한 번 붙여넣으면
     `POST /open-pptx`·`POST /mcp` 같은 쓰기·실행 요청의 `X-Xynx-Token` 헤더로 전송됩니다(브라우저에만 저장).
     `--token` 또는 `XYNX_BRIDGE_TOKEN`으로 고정할 수 있습니다.
@@ -134,6 +136,25 @@ AI 도구가 덱을 만들고 `.pptx`까지 내보낼 수 있습니다. 브라�
   레이아웃·마스터·테마·SmartArt(dgm)·차트·미디어·노트가 바이트 그대로** 나갑니다. 순서를 바꾸거나 다른 장을 지워도
   미수정 장은 그대로이고, 고친 장·새로 만든 장만 다시 그립니다. 내보내기 전에 **`원본 보존 N장 · 새로 생성 M장`**
   안내가 뜨고, 필요하면 내보내기 메뉴의 **전체 새로 생성**으로 패스스루를 끌 수 있습니다.
+- **한 장만 PowerPoint에서 왕복 편집 (2.8)** — 슬라이드 우클릭 메뉴(또는 슬라이드 바의 PowerPoint 버튼)에
+  **PowerPoint에서 이 슬라이드 편집** · **이 슬라이드만 .pptx 내보내기** · **이 슬라이드 교체 (.pptx)**.
+  - **1장 내보내기** — 그 장만 1장짜리 `.pptx`로 만듭니다. 원본 패스스루가 살아 있는 장이면
+    **원본 OOXML(SmartArt·차트·레이아웃·마스터·미디어·노트) 그대로**, 웹에서 고친 장이면 PptxGenJS로 다시 그립니다.
+  - **1장 교체** — 수정된 `.pptx`의 **첫 장**을 이 슬라이드로 가져와 모델(개체·배경·노트·전환)을 갱신하고,
+    동시에 새 원본 아카이브를 그 장의 `passthrough`로 묶어 **미수정** 상태로 둡니다. 그래서 이후 전체 덱을 내보내도
+    PowerPoint에서 고친 SmartArt·서식·애니메이션이 **원본 XML째로** 보존됩니다. `Ctrl+Z` 한 번으로 통째로 되돌아갑니다.
+    비율이 다른 파일(예: 4:3 덱에 16:9)은 좌표가 어긋나므로 그대로 넣지 않고 알립니다.
+  - **로컬 브리지 왕복** — `python3 local/server.py`가 켜져 있으면 **편집 시작 → PowerPoint 저장(Ctrl+S) 감지 → 자동 반영**까지 원클릭:
+    `POST /edit-slide`(임시 세션 + 앱 실행) → `GET /edit-slide/<id>/status`(mtime·SHA-256 변화, 쓰는 중이면 `writing`)
+    → `GET …/file` → `DELETE …/<id>`. 상태 모달·배지에 `저장 대기 중 · 저장 중… · 저장 중 감지 · 반영 완료`가 뜨고
+    **지금 가져오기**·**취소**를 둘 수 있으며, 모달을 닫아도 배지에서 다시 열 수 있습니다.
+    1장 교체는 슬라이드 썸네일에 `.pptx`를 **떨어뜨려도** 됩니다.
+
+| 슬라이드 우클릭 — PowerPoint 왕복 | 편집 상태 모달 (저장 감지) |
+|---|---|
+| ![슬라이드 우클릭 메뉴](screenshots/20-slide-pptx-menu.png) | ![편집 상태 모달](screenshots/21-slide-pptx-edit.png) |
+
+_슬라이드 한 장만 `.pptx`로 내보내 PowerPoint에서 고친 뒤, 저장하면 그 장만 자동으로 다시 가져옵니다._
 
 | 표 | 차트 |
 |---|---|
@@ -322,11 +343,13 @@ Google Drive 연동을 쓰려면 OAuth 클라이언트의 **승인된 JavaScript
 ## 검증
 
 ```bash
-./tests/run_all.sh            # E2E 84 + 루트 서빙(Cloudflare) + 내보내기·원본 패스스루 검증 + MCP·브리지·자료함 테스트 전부
+./tests/run_all.sh            # E2E 84 + 루트 서빙(Cloudflare) + 내보내기·원본 패스스루·한 장 왕복 검증 + MCP·브리지·자료함 테스트 전부
 python3 tests/test_e2e.py     # E2E만 (84 케이스 — 저장 안정화·복구 6, 보고서·찾기·오버라이드·자료함 4 포함)
 python3 tests/test_cf_pages.py # Cloudflare Pages 루트 서빙 회귀 (308 리다이렉트 · PWA 시작 경로 · SW 캐시)
 python3 tests/test_export.py  # 다운로드 → OOXML/python-pptx 내부 검증 (frame·instance 웹/Python 패리티)
 python3 tests/test_passthrough.py  # 3차: 미수정 슬라이드 원본 OOXML 패스스루 (SmartArt·노트·레이아웃·순서·무결성)
+python3 tests/test_slide_bridge.py # 한 장 왕복 브리지 라우트 (토큰·출처 · 저장 감지 · DELETE · 세션 상한)
+python3 tests/test_slide_io.py     # 1장 추출 → 교체 → 전체 덱 원본 XML 보존 · Ctrl+Z · 우클릭 메뉴 · 브리지 자동 반영
 python3 tests/test_mcp.py     # MCP stdio·HTTP 핸드셰이크 + 도구 12종 + 토큰·CORS + export/import 라운드트립
 python3 tests/test_library_bridge.py  # 자료함 브리지 라우트(스캔·검색·슬라이드) + 토큰·출처·경로 탈출
 python3 tests/make_library_decks.py   # 자료함 테스트용 덱 3개 (같은 제목 2버전 + 차트 덱)
@@ -348,6 +371,24 @@ E2E는 `PLAYWRIGHT_BROWSERS_PATH` / `LD_LIBRARY_PATH` 로 크로미움을 찾습
 - **복구 스냅샷** — PPTX 열기·JSON 불러오기 직전 스냅샷이 생기고 새 사본으로 복원(복원 전 상태도 다시 스냅샷)
 - **서비스 워커 캐시** — 같은 출처의 무관한 캐시가 activate 뒤에도 남고, 이전 셸 캐시는 정리됨
 - **frame·instance 패리티** — 같은 덱을 웹(PptxGenJS)과 Python(python-pptx)으로 내보내 자식 텍스트·좌표(≤1px)·배경색이 일치
+
+검증 항목(2.8 한 장 PowerPoint 왕복):
+
+- **1장 추출** — 5장짜리 외부 덱(SmartArt·노트·레이아웃)에서 2번째 장만 내보내면 **1장짜리 유효한 패키지**가 되고,
+  그 슬라이드 XML은 원본 `slide2.xml`과 **바이트 단위로 동일**하며 dgm·노트·레이아웃·마스터가 따라옴
+- **1장 교체** — PowerPoint가 저장한 것처럼 고친 1장 파일(SmartArt 데이터까지 수정)로 교체하면 모델 글자·노트가 갱신되고,
+  새 아카이브가 그 장에 묶여 `미수정`으로 판정됨 → 전체 덱 내보내기에서 그 장은 **고친 원본 XML 그대로**,
+  나머지 4장은 처음과 바이트 동일, 바뀐 SmartArt 데이터도 그대로 나감(패키지 무결성 검사 통과)
+- **Ctrl+Z** — 교체 한 번이 통째로 되돌아가고, 다시 내보내면 5장 전부 원본 바이트로 돌아감 / `Ctrl+Shift+Z`로 재적용
+- **웹에서 고친 장** — 패스스루가 없는 장은 PptxGenJS로 다시 그린 1장으로 나가고 여전히 유효한 패키지
+- **우클릭 메뉴** — 세 항목(`PowerPoint에서 이 슬라이드 편집` · `이 슬라이드만 .pptx 내보내기` · `이 슬라이드 교체 (.pptx)`)과
+  SVG 아이콘, 메뉴에서 내려온 파일이 실제 1장짜리인지 확인
+- **브리지 자동 반영** — `POST /edit-slide`로 세션·모달·배지(`저장만 함`) → 세션 파일을 덮어쓰면 폴링이 `changed`를 감지해
+  자동 교체·`반영 완료` 표시·세션 삭제(상태 404)까지. 모달 닫기/취소 동작 포함
+- **브리지 라우트** — 토큰·출처 가드(401/403), JSON(base64)·raw 업로드, 저장 전 `changed:false`·`writing` 필드,
+  저장 후 `changed:true`·`/file` 바이트 일치·Content-Disposition, 경로 탈출 파일명 정리, zip 아닌 본문 400,
+  `DELETE` 두 번 안전, 세션 8개 상한과 오래된 세션 정리
+- **비율 불일치** — 4:3 덱에 16:9 1장을 넣으려 하면 이유를 알리고 모델을 건드리지 않음
 
 검증 항목(2.7 원본 패스스루):
 
@@ -422,7 +463,7 @@ figdeck/                  # 저장소 이름은 xynxppt
 │  ├─ deck.py             # .figdeck.json 모델 + 네이티브 .pptx 내보내기/불러오기 (python-pptx)
 │  ├─ mcp_server.py       # MCP 서버 (stdio JSON-RPC) + 도구 12종
 │  ├─ library.py          # 자료함 브리지 — --library-dir 폴더 .pptx 슬라이드 색인/검색/추출
-│  └─ server.py           # MCP HTTP 서버 (POST /mcp, /open-pptx, /library/* · 기본 포트 4790)
+│  └─ server.py           # MCP HTTP 서버 (POST /mcp, /open-pptx, /library/*, /edit-slide · 기본 포트 4790)
 ├─ web/
 │  ├─ index.html          # 툴바 · 사이드바 · 인스펙터 · 노트바 · 발표/Drive 모달 마크업
 │  ├─ manifest.webmanifest
@@ -447,10 +488,11 @@ figdeck/                  # 저장소 이름은 xynxppt
 │  ├─ js/actions.js       # 편집 명령(요소/슬라이드 클립보드·스타일·정렬·프레임·컴포넌트·PNG 복사)
 │  ├─ js/components.js    # 컴포넌트 마스터/인스턴스, 실시간 동기화, Detach, 컴포넌트 패널
 │  ├─ js/contextmenu.js   # 피그마식 우클릭 메뉴(캔버스·요소·레이어·슬라이드·컴포넌트 + 서브메뉴)
-│  ├─ js/app.js           # 툴바·단축키·발표 모드·레이아웃 메뉴·드래그&드롭·window.FigDeck API
+│  ├─ js/local.js         # 로컬 브리지 클라이언트 (열기 · 한 장 편집 세션 폴링/자동 반영 · 상태 모달)
+│  ├─ js/app.js           # 툴바·단축키·발표 모드·레이아웃 메뉴·드래그&드롭·슬라이드 왕복 액션·window.FigDeck API
 │  ├─ vendor/pptxgen.bundle.js
 │  └─ vendor/jszip.min.js # 오프라인용 로컬 번들 (CDN 미사용)
-├─ tests/                 # E2E(84), 루트 서빙(Cloudflare Pages), 내보내기·패스스루 검증, MCP, 자료함 브리지, PPTX 구조 검사, 픽스처 생성
+├─ tests/                 # E2E(84), 루트 서빙(Cloudflare Pages), 내보내기·패스스루·한 장 왕복 검증, MCP, 자료함/편집 브리지, PPTX 구조 검사, 픽스처 생성
 ├─ screenshots/
 └─ docs/PRD.md, docs/ARCHITECTURE.md
 ```
@@ -494,6 +536,12 @@ figdeck/                  # 저장소 이름은 xynxppt
   레이아웃·마스터·테마·차트·dgm·미디어·노트 파트를 충돌 없는 새 번호로 복사한 뒤 **관계 Target 만** 다시 씁니다.
   마스터는 `sldMasterIdLst` 에 등록하고, `[Content_Types].xml` 은 실제 파트 기준으로 다시 씁니다.
   슬라이드 크기가 표준(16:9/4:3)이 아니면 PptxGenJS 레이아웃을 원본 크기로 정의해 좌표가 어긋나지 않게 합니다.
+- **한 장 왕복**은 별도 포맷을 만들지 않고 전체 덱 경로를 그대로 재사용합니다 — 그 슬라이드 하나만 든 임시 문서를
+  `prepare` → `buildPresentation` → `merge` 에 넣어 1장 `.pptx`를 만들고, 교체할 때는 받은 파일을 평소처럼 불러와
+  첫 장만 모델에 옮긴 뒤 **새 아카이브를 그 장의 `passthrough`로 묶고 digest 를 다시 계산**합니다. 그래서 "PowerPoint에서
+  고친 장"이 다음 내보내기에서 곧바로 "원본 그대로"가 되고, 되돌리기는 모델 스냅샷이라 예전 passthrough 까지 함께 돌아옵니다.
+- **저장 감지**는 세션 파일의 mtime·크기·SHA-256 을 기준값과 비교하되, 응답 전에 0.22초 간격으로 두 번 stat 해 값이
+  달라지면 `writing:true` 로 보류합니다. `/file` 은 zip 시그니처까지 확인해 반쯤 쓰인 파일을 넘기지 않습니다(409 → 다음 폴링에서 재시도).
 
 ## 알려진 한계
 
@@ -512,3 +560,8 @@ figdeck/                  # 저장소 이름은 xynxppt
   `local/server.py --library-dir` 브리지로 같은 검색을 할 수 있습니다. 승인본 사본은 지정한 시점의 파일 내용을 보관합니다.
 - MCP `export_pptx`는 그룹을 **자식 위치를 유지한 채 평탄화**합니다(그룹 개체 자체는 내보내지 않음).
   프레임·인스턴스도 웹 내보내기와 같게 **배경 도형 + 자식 객체**로 나갑니다(자식 좌표는 절대 좌표로 보존).
+- **한 장 교체**는 그 파일의 **첫 장**만 씁니다(여러 장짜리 파일이면 나머지는 무시). 슬라이드 비율이 덱과 다르면
+  좌표가 어긋나므로 넣지 않고 알립니다. 1장 내보내기는 원본 마스터·레이아웃을 그대로 실어 보내므로
+  PowerPoint의 마스터 보기에 기본 마스터가 하나 더 보일 수 있습니다(슬라이드 모양에는 영향 없음).
+  브리지 편집은 `python3 local/server.py`가 켜져 있어야 하고, PowerPoint 저장은 그 임시 세션 파일에 일어나야 합니다
+  (다른 이름으로 저장하면 감지되지 않습니다 — 그때는 `이 슬라이드 교체 (.pptx)`를 쓰면 됩니다).

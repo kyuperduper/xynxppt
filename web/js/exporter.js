@@ -74,10 +74,11 @@
   function buildPresentation(opts) {
     if (typeof PptxGenJS === 'undefined') throw new Error('PptxGenJS 라이브러리를 찾을 수 없습니다');
     opts = opts || {};
-    var doc = FD.model.doc;
+    /* opts.doc — 한 장만 내보낼 때처럼 문서 모델 대신 임시 문서를 넘길 수 있다 */
+    var doc = opts.doc || FD.model.doc;
     emuPerPx = opts.emuPerPx || EMU_PER_PX;
     /* 내보내기 직전 한 번 더 — 인스턴스의 개별 수정(overrides)이 자식에 반영된 상태로 나간다 */
-    if (FD.components && doc && (doc.components || []).length) {
+    if (doc === FD.model.doc && FD.components && doc && (doc.components || []).length) {
       try { FD.components.syncAll(); } catch (e) { /* 내보내기를 막지는 않는다 */ }
     }
     var pptx = new PptxGenJS();
@@ -469,12 +470,14 @@
     postProcessSlide: postProcessSlide,
     safeName: safeName,
 
-    /* 패스스루 판정 + PptxGenJS 빌드 + OOXML 후처리 + 원본 병합 */
+    /* 패스스루 판정 + PptxGenJS 빌드 + OOXML 후처리 + 원본 병합
+     * opts.doc — 이 문서를 내보낸다(기본: 편집 중인 문서). 한 장 내보내기가 임시 1장 문서를 넘긴다 */
     buildPackage: function (opts) {
       opts = opts || {};
       var self = this;
-      return FD.passthrough.prepare(FD.model.doc, opts).then(function (ctx) {
-        var built = buildPresentation({ emuPerPx: ctx.emuPerPx, layoutSize: ctx.layoutSize });
+      var doc = opts.doc || FD.model.doc;
+      return FD.passthrough.prepare(doc, opts).then(function (ctx) {
+        var built = buildPresentation({ doc: doc, emuPerPx: ctx.emuPerPx, layoutSize: ctx.layoutSize });
         return built.pptx.write({ outputType: 'blob' }).then(function (blob) {
           return pptxPost.run(blob, built.plan);
         }).then(function (blob) {
@@ -490,7 +493,7 @@
             var summary = Object.assign({}, ctx.summary, {
               preserved: 0, rebuilt: ctx.summary.total, fallback: String((err && err.message) || err)
             });
-            return self.buildPackage({ noPassthrough: true }).then(function (plain) {
+            return self.buildPackage({ noPassthrough: true, doc: doc }).then(function (plain) {
               return { blob: plain.blob, summary: summary };
             });
           });
@@ -524,6 +527,46 @@
         var line = self.summaryLine(res.summary);
         FD.toast('pptx 내보내기 완료' + (line ? ' · ' + line : '') + ' · ' + name);
         return name;
+      });
+    },
+
+    /* ───────────── 한 장만 .pptx ─────────────
+     * 지정한 슬라이드 하나로만 이루어진 .pptx 를 만든다.
+     *   · 그 장에 살아 있는 원본 패스스루가 있으면(미수정) 원본 OOXML 그대로 — SmartArt·차트·
+     *     레이아웃·마스터·미디어·애니메이션까지 원본 장과 같은 1장 파일이 나온다.
+     *   · 수정됐거나 원본이 없으면 PptxGenJS 로 1장을 새로 그린다.
+     * 전체 덱과 같은 prepare → build → merge 경로를 그대로 쓰므로 결과가 어긋나지 않는다. */
+    singleSlideBlob: function (index, opts) {
+      opts = opts || {};
+      var doc = FD.model.doc;
+      var at = (typeof index === 'number' && index >= 0) ? index : FD.model.indexOfSlide(FD.state.currentSlideId);
+      var slide = doc && doc.slides[at];
+      if (!slide) return Promise.reject(new Error('내보낼 슬라이드를 찾을 수 없습니다'));
+      if (FD.components && (doc.components || []).length) {
+        try { FD.components.syncAll(); } catch (e) { /* 내보내기를 막지는 않는다 */ }
+      }
+      var only = FD.clone(slide);
+      var one = {
+        app: 'figdeck', version: doc.version || 2, title: doc.title,
+        aspect: doc.aspect, slideW: doc.slideW, slideH: doc.slideH,
+        slides: [only]
+      };
+      var name = safeName(doc.title) + '-slide-' + (at + 1) + '.pptx';
+      return this.buildPackage({ doc: one, noPassthrough: !!opts.noPassthrough }).then(function (res) {
+        return {
+          blob: res.blob, name: name, index: at, slideId: slide.id,
+          summary: res.summary,
+          preserved: !!(res.summary && res.summary.preserved)
+        };
+      });
+    },
+
+    exportSingleSlidePptx: function (index, opts) {
+      return this.singleSlideBlob(index, opts).then(function (out) {
+        FD.downloadBlob(out.blob, out.name);
+        FD.toast('슬라이드 ' + (out.index + 1) + '만 .pptx로 내보냈어요 · ' +
+          (out.preserved ? '원본 그대로' : '웹에서 다시 그림') + ' · ' + out.name);
+        return out;
       });
     },
 

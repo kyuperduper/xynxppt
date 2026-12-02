@@ -21,7 +21,7 @@ index.html
   ├─ js/exporter.js             PptxGenJS 매핑 + OOXML 후처리(그룹·그라데이션) + 원본 병합 + JSON
   ├─ js/importer.js             .pptx(OOXML) → 문서 모델 (JSZip + DOMParser, 레이아웃 좌표 상속)
   ├─ js/gdrive.js               Google Identity Services + Drive v3 백업/복원, Google Slides 양방향 연동 + 모달
-  ├─ js/local.js               로컬 브리지(localhost:4790) — .pptx를 POST /open-pptx로 보내 PowerPoint에서 열기
+  ├─ js/local.js               로컬 브리지(localhost:4790) — POST /open-pptx 로 열기 · /edit-slide 세션으로 한 장 왕복 편집
   └─ js/app.js                  툴바·단축키·발표 모드·레이아웃 메뉴·붙여넣기·드래그&드롭·launchQueue·window.FigDeck API
 ```
 
@@ -31,7 +31,7 @@ index.html
 local/
   ├─ deck.py        .figdeck.json 모델 + 네이티브 .pptx export/import (python-pptx)
   ├─ mcp_server.py  MCP stdio 서버 (JSON-RPC 2.0, 도구 12종)
-  └─ server.py      MCP HTTP 서버 (POST /mcp) + 로컬 PowerPoint 브리지 (POST /open-pptx, 기본 4790)
+  └─ server.py      MCP HTTP 서버 (POST /mcp) + 로컬 PowerPoint 브리지 (POST /open-pptx, /edit-slide, 기본 4790)
 ```
 
 `manifest.webmanifest` + `sw.js` + `icons/`로 PWA(설치·오프라인 앱 셸, `.pptx`/`.figdeck.json` 파일 연결)를 제공합니다.
@@ -226,12 +226,22 @@ FD.bus   = 미니 이벤트 버스
   돌려주고, `XYNXPPT_NO_LAUNCH=1` 또는 `--no-launch`, 요청의 `dryRun:true`면 저장만 합니다(테스트·헤드리스).
 - **웹 UI** — 내보내기 메뉴의 “PowerPoint 앱으로 열기 (로컬)”이 `js/local.js`로 현재 덱을 `.pptx`로 만들어 POST합니다.
   먼저 `GET /health`로 연결을 확인하고, 미연결이면 실행 명령(`python3 local/server.py`)을 안내하는 모달을 띄웁니다.
+- **한 장 왕복 편집 (2.8)** — `POST /edit-slide`(본문 규칙은 `/open-pptx`와 같습니다)가
+  `<root>/edit-sessions/<sessionId>/<name>.pptx`에 1장 덱을 저장하고 `launch` 결과와 `baseline{size, mtime, sha256}`을
+  돌려줍니다. `GET /edit-slide/<id>/status`는 응답 전 0.22초 간격으로 두 번 `stat`해 쓰는 중(`writing`)을 걸러내고,
+  SHA-256이 기준값과 다르면 `changed:true`; `GET …/file`은 zip 시그니처까지 확인해 반쯤 쓰인 파일을 409로 거절합니다.
+  `DELETE …/<id>`가 임시 폴더를 지우고, 세션은 8개·24시간까지만 남깁니다(오래된 것부터 정리).
+  웹은 `js/local.js`의 `startSlideEdit` → 폴링 → `FD.importer.replaceSlideFromPptx`로 그 슬라이드만 교체하고 세션을 지웁니다.
+  교체는 모델을 갱신하면서 **새 원본 아카이브를 그 장의 `passthrough`로 묶고 digest를 다시 계산**하므로, 이후 전체 덱
+  내보내기에서도 PowerPoint가 저장한 SmartArt·서식이 원본 XML째로 나가고 `Ctrl+Z` 한 번으로 되돌아갑니다.
 - **테스트** — `tests/test_mcp.py`가 실제 HTTP로 저장·파일명 정리·dry_run·오류 응답을, `tests/test_e2e.py`가
   실제 브리지 프로세스를 띄워 메뉴 클릭 → 저장된 `.pptx`(zip) 확인 → 미연결 안내 모달까지 검증합니다.
+  `tests/test_slide_bridge.py`(라우트·토큰/출처 가드·저장 감지·정리·세션 상한)와
+  `tests/test_slide_io.py`(1장 추출 → 교체 → 전체 덱 원본 XML 보존 → Ctrl+Z → 우클릭 메뉴 → 브리지 자동 반영)가 2.8 동작을 고정합니다.
 
 ## 12. 테스트 전략
 
-- `tests/test_e2e.py` — 실제 크로미움에서 UI를 조작하고 DOM과 `window.FigDeck` 모델을 함께 검증. **71 케이스**.
+- `tests/test_e2e.py` — 실제 크로미움에서 UI를 조작하고 DOM과 `window.FigDeck` 모델을 함께 검증. **84 케이스**.
   기존 27(포커스/그리드·이동·인스펙터·Undo·스냅·발표·JSON·자동저장·다운로드) +
   1차 확장 19(다각형, 그라데이션/섀도, 그룹/그룹해제/그룹 슬라이드 이동, 다중선택 리사이즈, 표 편집·행열, 차트 타입·데이터,
   노트·전환, 레이아웃 프리셋, PNG, PDF, 클립보드 붙여넣기, SVG 삽입, 자간·글머리·도형 텍스트,

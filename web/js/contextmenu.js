@@ -48,6 +48,9 @@
     layout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="4.5" width="17" height="15" rx="1.8"/><path d="M3.5 9h17M11 9v10.5"/></svg>',
     rename: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L20 8l-4-4L4 16z"/><path d="M13.5 6.5 17.5 10.5"/></svg>',
     arrowRight: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
+    pptx: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="12.5" rx="1.8"/><path d="M9.6 7.2v5.6M9.6 7.2h2.1a1.9 1.9 0 0 1 0 3.8H9.6"/><path d="M8 20h8M12 16.5V20"/></svg>',
+    pptxSave: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M6 3.5h7.5L18 8v5"/><path d="M13.5 3.5V8H18"/><path d="M6 3.5v17h5"/><path d="M15.5 13.5v7M12.8 17.8 15.5 20.5l2.7-2.7"/></svg>',
+    pptxIn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M6 3.5h7.5L18 8v5"/><path d="M13.5 3.5V8H18"/><path d="M6 3.5v17h5"/><path d="M15.5 20.5v-7M12.8 16.2 15.5 13.5l2.7 2.7"/></svg>',
     check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg>'
   };
 
@@ -367,11 +370,26 @@
             FD.toast('PNG 저장 완료');
           });
         } },
-        { sep: true },
+        { sep: true }
+      ];
+      /* 한 장만 PowerPoint 왕복 — 원본 패스스루가 살아 있는 장은 SmartArt·서식까지 그대로 나갑니다 */
+      if (n === 1 && slide) {
+        var io = function (name) {
+          return function () {
+            if (FD.slideActions && FD.slideActions[name]) FD.slideActions[name](slideId);
+            else FD.toast('이 브라우저에서는 슬라이드 PowerPoint 기능을 쓸 수 없습니다', true);
+          };
+        };
+        items.push({ id: 'pptx-edit', label: 'PowerPoint에서 이 슬라이드 편집', icon: 'pptx', run: io('editInPowerPoint') });
+        items.push({ id: 'pptx-export', label: '이 슬라이드만 .pptx 내보내기', icon: 'pptxSave', run: io('exportOne') });
+        items.push({ id: 'pptx-replace', label: '이 슬라이드 교체 (.pptx)', icon: 'pptxIn', run: io('pickReplace') });
+        items.push({ sep: true });
+      }
+      items.push(
         { id: 'up', label: '위로 이동', disabled: idx <= 0, run: function () { FD.actions.moveSlides(ids, -1); } },
         { id: 'down', label: '아래로 이동', disabled: idx >= FD.model.doc.slides.length - n, run: function () { FD.actions.moveSlides(ids, 1); } },
         { sep: true }
-      ];
+      );
       if (n === 1 && slide) {
         items.push({ id: 'select-all', label: '이 슬라이드 요소 모두 선택', icon: 'selectAll', run: function () {
           FD.model.setCurrentSlide(slideId);

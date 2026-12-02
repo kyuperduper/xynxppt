@@ -11,6 +11,23 @@
     return tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable;
   }
 
+  /* 한 장 .pptx 왕복 테스트/자동화용 — Blob ⇄ base64 */
+  function blobToBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(String(r.result || '').replace(/^data:[^,]*,/, '')); };
+      r.onerror = function () { reject(new Error('파일을 읽을 수 없습니다')); };
+      r.readAsDataURL(blob);
+    });
+  }
+
+  function base64ToArrayBuffer(b64) {
+    var bin = atob(String(b64 || '').replace(/^data:[^,]*,/, ''));
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+
   /* ───────────── slides panel ───────────── */
   function bindLeftPanel() {
     document.getElementById('btn-add-slide').addEventListener('click', function () {
@@ -32,7 +49,80 @@
     document.getElementById('btn-slide-down').addEventListener('click', function () {
       if (FD.model.moveSlide(FD.state.currentSlideId, 1)) FD.view.render();
     });
+    var pptxBtn = document.getElementById('btn-slide-pptx');
+    if (pptxBtn) pptxBtn.addEventListener('click', function () { slideActions.editInPowerPoint(FD.state.currentSlideId); });
   }
+
+  /* ───────────── 한 장 PowerPoint 왕복 (내보내기 · 교체 · 브리지 편집) ─────────────
+   * 슬라이드 우클릭 메뉴·슬라이드 바 버튼·썸네일에 파일을 떨어뜨리기가 모두 여기로 모입니다.
+   *  · exportOne     — 그 장만 .pptx 로 (원본 패스스루가 살아 있으면 원본 OOXML 그대로)
+   *  · pickReplace   — .pptx 파일을 골라 그 장을 교체
+   *  · editInPowerPoint — 로컬 브리지로 그 장만 PowerPoint에서 열고, 저장하면 자동 반영
+   */
+  var pendingReplace = { slideId: null };
+
+  var slideActions = {
+    index: function (slideId) { return FD.model.indexOfSlide(slideId); },
+
+    exportOne: function (slideId) {
+      var at = this.index(slideId);
+      if (at < 0) { FD.toast('슬라이드를 찾을 수 없습니다', true); return Promise.resolve(null); }
+      FD.model.setCurrentSlide(slideId);
+      return FD.exporter.exportSingleSlidePptx(at).catch(function (e) {
+        FD.toast('내보내기 실패: ' + ((e && e.message) || e), true);
+        return null;
+      });
+    },
+
+    pickReplace: function (slideId) {
+      var at = this.index(slideId);
+      if (at < 0) { FD.toast('슬라이드를 찾을 수 없습니다', true); return; }
+      var input = document.getElementById('file-replace-slide');
+      if (!input) { FD.toast('이 브라우저에서는 파일 선택을 쓸 수 없습니다', true); return; }
+      pendingReplace.slideId = slideId;
+      input.value = '';
+      input.click();
+      FD.toast('교체할 .pptx를 고르세요 — 그 파일의 첫 장이 이 슬라이드로 들어갑니다');
+    },
+
+    replaceWithFile: function (slideId, file) {
+      var at = this.index(slideId);
+      if (at < 0) { FD.toast('교체할 슬라이드를 찾을 수 없습니다', true); return Promise.resolve(null); }
+      if (!file) return Promise.resolve(null);
+      FD.toast('슬라이드 ' + (at + 1) + ' 교체 중…');
+      return FD.importer.replaceSlideFromFile(at, file).then(function (r) {
+        FD.view.render();
+        FD.view.fit();
+        var note = r.passthrough ? ' · 원본 그대로 보존' : ' · 원본 보존 없음(웹에서 다시 그림)';
+        FD.toast('슬라이드 ' + (r.index + 1) + '을 교체했어요 · 개체 ' + r.elements + note, !r.passthrough);
+        return r;
+      }).catch(function (e) {
+        FD.toast('교체 실패: ' + ((e && e.message) || e), true);
+        return null;
+      });
+    },
+
+    editInPowerPoint: function (slideId) {
+      var at = this.index(slideId);
+      if (at < 0) { FD.toast('슬라이드를 찾을 수 없습니다', true); return Promise.resolve(null); }
+      FD.model.setCurrentSlide(slideId);
+      return FD.localBridge.probe().then(function () {
+        return FD.localBridge.startSlideEdit(at);
+      }).then(function (r) {
+        FD.toast('PowerPoint를 열었어요 — 저장(Ctrl+S)하면 슬라이드 ' + (at + 1) + '에 자동 반영됩니다');
+        return r;
+      }).catch(function (e) {
+        if (!FD.localBridge.isConnected()) {
+          FD.localBridge.openHelp();
+          FD.toast('로컬 브리지가 필요해요 — 실행 명령을 확인하세요', true);
+        } else {
+          FD.toast(String((e && e.message) || e), true);
+        }
+        return null;
+      });
+    }
+  };
+  FD.slideActions = slideActions;
 
   /* ───────────── layout preset popover ───────────── */
   function bindLayoutMenu() {
@@ -288,6 +378,19 @@
         e.target.value = '';
       });
     }
+    /* 이 슬라이드 교체 (.pptx) — 대기 중인 슬라이드로 그 파일의 첫 장을 가져온다 */
+    var replaceInput = document.getElementById('file-replace-slide');
+    if (replaceInput) {
+      replaceInput.addEventListener('change', function (e) {
+        var f = e.target.files && e.target.files[0];
+        var slideId = pendingReplace.slideId;
+        e.target.value = '';
+        pendingReplace.slideId = null;
+        if (!f || !slideId) return;
+        if (!/\.pptx$/i.test(f.name || '')) { FD.toast('.pptx 파일을 선택하세요', true); return; }
+        slideActions.replaceWithFile(slideId, f);
+      });
+    }
   }
 
   /* Ctrl+O / 새로 열기 — .pptx 파일 선택창 (병합은 merge 입력) */
@@ -334,6 +437,15 @@
       show(false);
       var file = dt.files[0];
       var name = String(file.name || '').toLowerCase();
+      /* 슬라이드 썸네일 위에 .pptx를 떨어뜨리면 그 장만 교체한다 */
+      if (/\.pptx$/.test(name)) {
+        var tile = e.target && e.target.closest ? e.target.closest('.slide-item, .slide-cell') : null;
+        var targetId = tile && tile.dataset ? (tile.dataset.slide || null) : null;
+        if (targetId) {
+          slideActions.replaceWithFile(targetId, file);
+          return;
+        }
+      }
       if (!/\.(pptx|json)$/.test(name)) {
         FD.toast('.pptx 또는 .json 파일을 놓아 주세요', true);
         return;
@@ -494,6 +606,8 @@
   function onKeyDown(e) {
     if (e.key === 'Escape') {
       if (FD.contextMenu && FD.contextMenu.isOpen()) { FD.contextMenu.close(); return; }
+      var seModal = document.getElementById('slide-edit-modal');
+      if (seModal && !seModal.hidden) { FD.localBridge.closeEditModal(); return; }
       var om = document.getElementById('open-menu');
       if (om && !om.hidden) {
         om.hidden = true;
@@ -919,7 +1033,7 @@
 
       /* expose a small API for automation / tests */
       window.FigDeck = {
-        version: '2.7.0',
+        version: '2.8.0',
         getDoc: function () { return FD.clone(FD.model.doc); },
         getState: function () {
           return {
@@ -1102,7 +1216,59 @@
           openFromMenu: function () { return FD.localBridge.openFromMenu(); },
           openHelp: function () { FD.localBridge.openHelp(); },
           closeHelp: function () { FD.localBridge.closeHelp(); },
-          lastResult: function () { return FD.localBridge.lastResult ? FD.clone(FD.localBridge.lastResult) : null; }
+          lastResult: function () { return FD.localBridge.lastResult ? FD.clone(FD.localBridge.lastResult) : null; },
+          /* 한 장 왕복 편집 세션 */
+          startSlideEdit: function (index) { return FD.localBridge.startSlideEdit(index); },
+          pullEdit: function () { return FD.localBridge.pullEdit({ manual: true }); },
+          cancelEdit: function () { return FD.localBridge.cancelEdit(); },
+          editState: function () {
+            var e = FD.localBridge.edit;
+            return e ? {
+              sessionId: e.sessionId, slideId: e.slideId, index: e.index, name: e.name,
+              path: e.path, status: e.status, stopped: !!e.stopped, pulling: !!e.pulling,
+              launch: e.launch ? FD.clone(e.launch) : null, dryRun: !!e.dryRun,
+              error: e.error || '', imported: e.imported ? FD.clone(e.imported) : null
+            } : null;
+          }
+        },
+        /* 슬라이드 한 장만 .pptx로 / 그 장을 .pptx로 교체 */
+        slideIO: {
+          single: function (index) {
+            return FD.exporter.singleSlideBlob(index).then(function (out) {
+              return blobToBase64(out.blob).then(function (b64) {
+                return { b64: b64, name: out.name, index: out.index, slideId: out.slideId,
+                         preserved: out.preserved, summary: out.summary };
+              });
+            });
+          },
+          exportOne: function (index) {
+            return FD.exporter.exportSingleSlidePptx(index).then(function (out) {
+              return { name: out.name, index: out.index, preserved: out.preserved };
+            });
+          },
+          replaceFromBase64: function (index, b64, name) {
+            return FD.importer.replaceSlideFromPptx(index, base64ToArrayBuffer(b64), name || 'slide.pptx')
+              .then(function (r) { FD.view.render(); return r; });
+          },
+          replaceFromUrl: function (index, url, name) {
+            return fetch(url, { cache: 'no-store' }).then(function (res) {
+              if (!res.ok) throw new Error('파일을 받지 못했습니다 (' + res.status + ')');
+              return res.arrayBuffer();
+            }).then(function (buf) {
+              return FD.importer.replaceSlideFromPptx(index, buf, name || url.split('/').pop());
+            }).then(function (r) { FD.view.render(); return r; });
+          },
+          edit: function (index) { return FD.localBridge.startSlideEdit(index); },
+          modal: function () {
+            var m = document.getElementById('slide-edit-modal');
+            var badge = document.querySelector('[data-testid=slide-edit-badge]');
+            var float = document.getElementById('slide-edit-float');
+            return {
+              visible: !!(m && !m.hidden), floating: !!(float && !float.hidden),
+              badge: badge ? badge.textContent : '', state: badge ? (badge.dataset.state || '') : '',
+              file: (document.querySelector('[data-testid=slide-edit-file]') || {}).textContent || ''
+            };
+          }
         },
         launch: {
           supported: function () { return launch.supported; },

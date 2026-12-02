@@ -108,7 +108,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(900)
 
     version = page.evaluate("window.FigDeck ? FigDeck.version : null")
-    check("라이브 버전 2.7.0", version == "2.7.0", version)
+    check("라이브 버전 2.8.0", version == "2.8.0", version)
     check("passthrough 모듈 로드", page.evaluate("typeof FD.passthrough === 'object'"))
     check("contextmenu.js 로드", page.evaluate("typeof FD.contextMenu === 'object'"))
     check("components/actions 로드", page.evaluate("typeof FD.components === 'object' && typeof FD.actions === 'object'"))
@@ -196,7 +196,7 @@ with sync_playwright() as p:
     fh = (manifest.get("file_handlers") or [{}])[0]
     check("manifest file_handlers (.pptx/.figdeck.json)",
           ".pptx" in json.dumps(fh) and "figdeck.json" in json.dumps(fh), str(fh)[:120])
-    check("FigDeck 2.7.0", page.evaluate("FigDeck.version") == "2.7.0", page.evaluate("FigDeck.version"))
+    check("FigDeck 2.8.0", page.evaluate("FigDeck.version") == "2.8.0", page.evaluate("FigDeck.version"))
     check("찾기·자료함·보고서 모듈 로드",
           page.evaluate("typeof FD.findReplace === 'object' && typeof FD.library === 'object' && typeof FD.report === 'object'"))
     page.keyboard.press("Control+h")
@@ -296,6 +296,75 @@ window.google = { accounts: { oauth2: { initTokenClient: function (cfg) {
     check("로컬 브리지 미연결 안내", help_open and "python3 local/server.py" in cmd, cmd)
     page.click("#local-close")
 
+
+    # ── 2.8: 한 장만 PowerPoint 왕복 — 1장 추출 · 교체 · 우클릭 메뉴 · 슬라이드 바 버튼 ──
+    ctx8 = b.new_context(viewport={"width": 1500, "height": 950}, accept_downloads=True)
+    p8 = ctx8.new_page()
+    err8 = []
+    p8.on("pageerror", lambda e: err8.append("pageerror(2.8): " + str(e)))
+    p8.goto(URL + "?v=28", wait_until="domcontentloaded", timeout=60000)
+    p8.wait_for_selector("body[data-ready='1']", timeout=60000)
+    p8.wait_for_timeout(600)
+    check("라이브 2.8 버전", p8.evaluate("FigDeck.version") == "2.8.0", p8.evaluate("FigDeck.version"))
+    check("slideIO API 로드", p8.evaluate("typeof FigDeck.slideIO === 'object' && typeof FD.slideActions === 'object'"))
+    check("편집 상태 모달 마크업", p8.locator("[data-testid=slide-edit-modal]").count() == 1
+          and p8.locator("[data-testid=slide-edit-badge]").count() == 1)
+
+    p8.set_input_files("[data-testid=file-open-pptx]", local_sample)
+    p8.wait_for_function("() => FigDeck.getDoc().slides.length === 3 && !!FigDeck.getDoc().slides[0].passthrough",
+                         timeout=60000)
+    p8.wait_for_timeout(400)
+    one = p8.evaluate("FigDeck.slideIO.single(0)")
+    one_path = os.path.join(OUT, "live-slide-1.pptx")
+    with open(one_path, "wb") as fh:
+        fh.write(base64.b64decode(one["b64"]))
+    z1 = zipfile.ZipFile(one_path)
+    zs = zipfile.ZipFile(local_sample)
+    z1_slides = [n for n in z1.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml")]
+    zs_slides = sorted(n for n in zs.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml"))
+    check("1장 추출 파일명", one["name"].endswith("-slide-1.pptx"), one["name"])
+    check("1장 추출 preserved", one["preserved"] is True, one["summary"])
+    check("1장 추출 = 원본 slide1 바이트", len(z1_slides) == 1 and z1.read(z1_slides[0]) == zs.read(zs_slides[0]),
+          z1_slides)
+
+    # 우클릭 메뉴 + 슬라이드 바 버튼
+    item = p8.locator('[data-testid="slide-item-1"]').bounding_box()
+    p8.mouse.click(item["x"] + 25, item["y"] + 25, button="right")
+    p8.wait_for_timeout(350)
+    labels8 = p8.evaluate("FigDeck.contextMenu.labels()")
+    check("슬라이드 우클릭 — PowerPoint 왕복 3항목",
+          all(k in labels8 for k in ["PowerPoint에서 이 슬라이드 편집", "이 슬라이드만 .pptx 내보내기",
+                                     "이 슬라이드 교체 (.pptx)"]), labels8[:8])
+    p8.screenshot(path=os.path.join(OUT, "live-28-menu.png"))
+    p8.keyboard.press("Escape")
+    p8.click("[data-testid=btn-slide-pptx-edit]")
+    p8.wait_for_timeout(2600)
+    check("슬라이드 바 PowerPoint 버튼 → 브리지 안내", p8.evaluate("!document.getElementById('local-modal').hidden"))
+    p8.click("#local-close")
+    p8.wait_for_timeout(200)
+
+    # 같은 1장으로 교체 — 새 아카이브가 묶이고 전체 덱 내보내기에서 원본 그대로 유지되는지
+    res8 = p8.evaluate("async (b64) => await FigDeck.slideIO.replaceFromBase64(0, b64, 'live-slide-1.pptx')", one["b64"])
+    p8.wait_for_timeout(500)
+    check("1장 교체 → 미수정 판정", res8.get("passthrough") is True and
+          p8.evaluate("FigDeck.passthrough.list()[0].unmodified") is True, res8.get("passthrough"))
+    pkg8 = p8.evaluate("""async () => {
+        const res = await FigDeck.buildPptxPackage();
+        const buf = new Uint8Array(await res.blob.arrayBuffer());
+        let s = '';
+        for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        return { b64: btoa(s), summary: res.summary };
+    }""")
+    pkg_path = os.path.join(OUT, "live-28-deck.pptx")
+    with open(pkg_path, "wb") as fh:
+        fh.write(base64.b64decode(pkg8["b64"]))
+    zp = zipfile.ZipFile(pkg_path)
+    zp_slides = sorted(n for n in zp.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml"))
+    check("교체 뒤 전체 덱 — 3장 모두 원본 바이트",
+          len(zp_slides) == 3 and all(zp.read(b) == zs.read(a) for a, b in zip(zs_slides, zp_slides)),
+          [pkg8["summary"].get("preserved")])
+    print("2.8 console errors:", err8[-3:] if err8 else [])
+    ctx8.close()
     print("live console errors:", errs[-3:] if errs else [])
     print("\n라이브 3차 검증:", "모두 통과" if not fails else f"{len(fails)}개 실패 → {fails}")
     ctx.close()

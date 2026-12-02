@@ -1307,6 +1307,69 @@
     return bytes.buffer;
   }
 
+  /* ─────────────────────────── 한 장 교체 (PowerPoint 왕복) ───────────────────────────
+   * 수정된 .pptx(1장)를 받아 그 덱의 지정한 슬라이드를 통째로 갈아 끼운다.
+   *   · 모델(개체·배경·노트·전환)을 새 내용으로 바꾸고
+   *   · 새 파일의 원본 OOXML 아카이브를 그 슬라이드의 passthrough 로 묶어 '미수정' 상태로 둔다
+   *     → 이후 전체 덱을 내보낼 때도 PowerPoint 에서 고친 SmartArt·서식·애니메이션이 원본 XML 그대로 나간다.
+   *   · 한 번의 tx() 라서 Ctrl+Z 로 통째로 되돌아간다(되돌리면 예전 passthrough 도 함께 돌아온다).
+   */
+  function replaceSlideFromPptx(index, arrayBuffer, name) {
+    var doc = FD.model.doc;
+    var at = (typeof index === 'number' && index >= 0) ? index : FD.model.indexOfSlide(FD.state.currentSlideId);
+    var target = doc && doc.slides[at];
+    if (!target) return Promise.reject(new Error('교체할 슬라이드를 찾을 수 없습니다'));
+    if (!arrayBuffer) return Promise.reject(new Error('파일을 읽을 수 없습니다'));
+    return importArrayBuffer(arrayBuffer, name || 'slide.pptx').then(function (res) {
+      var incoming = res.doc.slides[0];
+      if (!incoming) throw new Error('이 .pptx에서 슬라이드를 찾지 못했습니다');
+      /* 슬라이드 크기(비율)가 다르면 좌표가 어긋난다 — 그대로 넣지 않고 알린다 */
+      var docRatio = (doc.slideW || 1280) / (doc.slideH || 720);
+      var inRatio = (res.doc.slideW || 1280) / (res.doc.slideH || 720);
+      if (Math.abs(inRatio - docRatio) > 0.02) {
+        throw new Error('이 파일은 ' + (res.doc.aspect || '다른 비율') + ' 슬라이드예요 — 이 덱(' +
+          (doc.aspect || '16:9') + ')과 비율이 달라 그대로 넣을 수 없습니다');
+      }
+      var src = incoming.passthrough || null;
+      var slideId = target.id;
+      FD.model.tx(function () {
+        var live = FD.model.slide(slideId);
+        if (!live) return;
+        live.background = incoming.background || live.background;
+        live.elements = FD.clone(incoming.elements || []);
+        live.notes = incoming.notes || '';
+        live.transition = incoming.transition || 'none';
+        if (src && src.archiveId && src.slidePath) {
+          live.passthrough = { archiveId: src.archiveId, slidePath: src.slidePath };
+        } else {
+          delete live.passthrough;
+        }
+      });
+      /* commit 의 컴포넌트 동기화까지 끝난 상태에서 해시를 남긴다 (내보내기 판정과 같은 기준) */
+      var live = FD.model.slide(slideId) || target;
+      if (live.passthrough && FD.passthrough) live.passthrough.digest = FD.passthrough.digestSlide(live);
+      FD.model.saveNow();
+      FD.state.currentSlideId = slideId;
+      FD.state.selection = [];
+      FD.state.slideSelection = [slideId];
+      FD.state.cellSel = null;
+      FD.bus.emit('doc');
+      FD.bus.emit('slide');
+      /* 불러오기 보고서 대상은 아니다 — 이 파일에서 단순화·근사한 것만 요약해 돌려준다 */
+      var rep = res.report || null;
+      return {
+        slideId: slideId, index: FD.model.indexOfSlide(slideId),
+        slidesInFile: res.doc.slides.length,
+        elements: (live.elements || []).length, notes: live.notes || '',
+        passthrough: !!live.passthrough, archiveError: (res.archive && res.archive.error) || '',
+        report: rep,
+        simplified: rep ? rep.counts.simplified : 0,
+        approximated: rep ? rep.counts.approximated : 0,
+        skipped: rep ? rep.counts.skipped : 0
+      };
+    });
+  }
+
   function applyDoc(doc, mode) {
     FD.model.clearReadError();
     if (mode === 'merge') {
@@ -1366,6 +1429,17 @@
       });
     },
     readFileBuffer: readFileBuffer,
+    replaceSlideFromPptx: replaceSlideFromPptx,
+    replaceSlideFromFile: function (index, file) {
+      var self = this;
+      if (!file) return Promise.reject(new Error('파일이 없습니다'));
+      if (!/\.pptx$/i.test(String(file.name || ''))) {
+        return Promise.reject(new Error('.pptx 파일을 선택하세요'));
+      }
+      return readFileBuffer(file).then(function (buf) {
+        return self.replaceSlideFromPptx(index, buf, file.name);
+      });
+    },
 
     /* open either a .pptx or a .figdeck.json file — what the toolbar / drop zone uses */
     openFile: function (file, opts) {
