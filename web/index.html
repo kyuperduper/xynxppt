@@ -60,6 +60,11 @@
             <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 6.5h6l2 2.5h9v9.5h-17z"/><path d="M12 12.5v4.5M9.8 14.7 12 12.5l2.2 2.2"/></svg></span>
             <span><b>JSON 프로젝트 불러오기</b><i>편집 가능한 .json 원본으로 열기</i></span>
           </button>
+          <div class="pm-sep"></div>
+          <button data-open-recovery data-testid="open-recovery" role="menuitem">
+            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4.5V10h5.5"/><path d="M12 8v4.5l3 1.6"/></svg></span>
+            <span><b>복구 기록 열기</b><i>가져오기·불러오기 직전 상태로 돌아가기</i></span>
+          </button>
         </div>
       </div>
       <input id="file-merge-pptx" data-testid="file-merge-pptx" type="file"
@@ -682,7 +687,14 @@
           </div>
         </div>
         <div class="drive-sec">
-          <div class="sec-label">2 · 연결 확인</div>
+          <div class="sec-label">2 · 연결 토큰</div>
+          <div class="row">
+            <label class="fld grow"><span>토큰</span><input type="text" id="local-token" data-testid="local-token" placeholder="서버 콘솔의 token 값" spellcheck="false" autocomplete="off"></label>
+          </div>
+          <div class="drive-empty">서버를 실행하면 콘솔에 <code>token: …</code>이 출력됩니다. 이 창에 한 번 붙여넣으면 이 브라우저에만 저장되며, 쓰기·실행 요청의 <code>X-Xynx-Token</code> 헤더로 전송됩니다.</div>
+        </div>
+        <div class="drive-sec">
+          <div class="sec-label">3 · 연결 확인</div>
           <div class="row btns">
             <button class="btn-primary sm" id="local-retry" data-testid="local-retry">다시 확인</button>
             <span class="drive-status" id="local-status" data-testid="local-status">브리지에 연결되지 않았습니다</span>
@@ -694,7 +706,55 @@
   </div>
 
   <div id="toast" class="toast" hidden></div>
-  <div id="saved-badge" class="saved-badge" hidden>저장됨</div>
+  <div id="saved-badge" class="saved-badge" data-testid="save-status" data-state="saved" hidden>저장됨</div>
+  <div id="save-actions" class="save-actions" data-testid="save-actions" hidden>
+    <button class="txt-btn" id="save-detach" data-testid="save-detach" hidden>내 편집을 새 덱으로</button>
+    <button class="txt-btn" id="save-backup-json" data-testid="save-backup-json">JSON 백업</button>
+    <button class="txt-btn" id="save-recovery" data-testid="save-recovery">복구 기록</button>
+    <button class="txt-btn" id="save-reload" data-testid="save-reload">새로고침</button>
+  </div>
+
+  <!-- 문서 복구 기록 -->
+  <div id="recovery-modal" class="modal" data-testid="recovery-modal" hidden>
+    <div class="modal-card recovery-card">
+      <div class="modal-head">
+        <span class="m-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4.5V10h5.5"/><path d="M12 8v4.5l3 1.6"/></svg></span>
+        <div>
+          <b>복구 기록</b>
+          <i>PPTX 가져오기·병합, JSON 불러오기, 다른 탭과의 충돌 직전 상태를 새 사본으로 되살립니다</i>
+        </div>
+        <button class="pop-x" id="recovery-close" title="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="drive-empty" id="recovery-note">최근 20개까지 자동으로 보관합니다. 복원하면 지금 문서는 새 사본으로 열리고, 열기 전 상태도 복구 기록에 남습니다.</div>
+        <div class="drive-list recovery-list" id="recovery-list" data-testid="recovery-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 읽기 오류 — 원본을 덮어쓰지 않는다 -->
+  <div id="read-error-modal" class="modal" data-testid="read-error-modal" hidden>
+    <div class="modal-card recovery-card">
+      <div class="modal-head">
+        <span class="m-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 4.5 21 20H3z"/><path d="M12 10v4.5M12 17.2v.1"/></svg></span>
+        <div>
+          <b>저장된 문서를 읽지 못했습니다</b>
+          <i>원본은 그대로 두었습니다 — 다시 시도하거나 JSON·복구 사본으로 열어 주세요</i>
+        </div>
+        <button class="pop-x" id="read-error-close" title="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="drive-error" id="read-error-detail" data-testid="read-error-detail"></div>
+        <div class="row btns">
+          <button class="btn-primary sm" id="read-retry" data-testid="read-retry">다시 읽기</button>
+          <button class="txt-btn" id="read-open-json" data-testid="read-open-json">JSON 파일 열기</button>
+          <button class="txt-btn" id="read-recovery" data-testid="read-recovery">복구 사본 열기</button>
+          <button class="txt-btn danger" id="read-new-deck" data-testid="read-new-deck">새 덱 시작</button>
+        </div>
+        <div class="drive-empty">이 상태에서는 자동 저장이 잠겨 있어 저장 슬롯을 덮어쓰지 않습니다. “새 덱 시작”은 저장 슬롯을 비우고 새로 시작하는 선택입니다.</div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script src="vendor/jszip.min.js"></script>

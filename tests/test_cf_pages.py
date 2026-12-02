@@ -29,6 +29,11 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
+# Python 3.10 이하는 urllib 기본 리다이렉트 핸들러에 308 이 없다 — Cloudflare Pages 의
+# /index.html → / 이동을 검사할 수 있도록 301 처리기를 그대로 연결한다.
+if not hasattr(urllib.request.HTTPRedirectHandler, "http_error_308"):
+    urllib.request.HTTPRedirectHandler.http_error_308 = urllib.request.HTTPRedirectHandler.http_error_301
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "web")
 OUT = os.path.join(ROOT, "tests", "out")
@@ -108,6 +113,7 @@ class CloudflareLikeHandler(http.server.SimpleHTTPRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 128      # 앱 셸·폰트·벤더 번들을 동시에 요청해도 큐가 막히지 않게
 
 
 def ready(page):
@@ -163,6 +169,8 @@ def main():
                 p2 = ctx.new_page()
                 try:
                     p2.goto(absolute, wait_until="load", timeout=15000)
+                    # 부팅은 IndexedDB 읽기 뒤에 끝난다 — load 이벤트 직후에는 아직 FigDeck 이 없을 수 있다
+                    p2.wait_for_function("() => !!(window.FigDeck && FigDeck.version)", timeout=15000)
                     ok = p2.evaluate("!!(window.FigDeck && FigDeck.version)")
                     check(ok, f"{label} {url} 열림 ({attempt}회차)", p2.url)
                 except Exception as e:  # noqa: BLE001

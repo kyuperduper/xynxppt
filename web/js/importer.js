@@ -1099,6 +1099,7 @@
   }
 
   function applyDoc(doc, mode) {
+    FD.model.clearReadError();
     if (mode === 'merge') {
       var last = FD.model.doc.slides[FD.model.doc.slides.length - 1];
       var made = FD.model.pasteSlides({
@@ -1151,6 +1152,9 @@
       if (!/\.pptx$/.test(name)) {
         return Promise.reject(new Error('.pptx 또는 .json 파일을 선택하세요'));
       }
+      /* 병합·열기 직전 상태를 복구 기록에 남긴다 */
+      FD.model.snapshotBefore(mode === 'merge' ? 'PPTX 병합 전 · ' + file.name : 'PPTX 열기 전 · ' + file.name,
+        mode === 'merge' ? '슬라이드를 합치기 직전' : '연 문서로 교체하기 직전');
       return this.importFile(file).then(function (res) {
         var applied = applyDoc(res.doc, mode);
         if (mode === 'merge') {

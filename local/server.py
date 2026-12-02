@@ -15,7 +15,14 @@ MCP clients that speak "Streamable HTTP" accept a plain application/json reply
 to POST, which is what this server returns. Server-Sent Events are not used.
 
 Register (Claude Code):
-    claude mcp add --transport http xynxppt http://localhost:4790/mcp
+    claude mcp add --transport http xynxppt http://localhost:4790/mcp \
+        --header "X-Xynx-Token: <기동 시 콘솔에 출력된 토큰>"
+
+Access control:
+    · 쓰기/실행(POST /mcp, POST /open-pptx, DELETE)은 연결 토큰이 필요합니다.
+      토큰은 기동할 때 콘솔에 출력되며, --token 또는 XYNX_BRIDGE_TOKEN 으로 고정할 수 있습니다.
+    · 브라우저 CORS는 로컬 출처(http://localhost:*, http://127.0.0.1:*),
+      https://kyuperduper.github.io, https://*.pages.dev, XYNX_ALLOWED_ORIGINS 만 허용합니다.
 
 PowerPoint bridge:
     저장 위치  --open-dir (기본: <root>/opened)
@@ -26,11 +33,14 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -41,6 +51,47 @@ from mcp_server import MCPServer, SERVER_NAME, SERVER_VERSION, TOOL_NAMES, build
 MAX_BODY = 8 * 1024 * 1024
 MAX_OPEN_BODY = 64 * 1024 * 1024          # .pptx from the web app (base64 inflates ~33%)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+# ── 접근 제한 ────────────────────────────────────────────────────────────────
+# 브리지는 사용자의 로컬 파일을 쓰고 앱을 실행하므로 아무 웹 페이지나 호출하면 안 된다.
+#   1) 브라우저 출처(CORS): 로컬 개발 출처·배포된 앱 출처만 허용
+#   2) 쓰기/실행 엔드포인트: 기동할 때 콘솔에 찍히는 연결 토큰(X-Xynx-Token) 검증
+DEFAULT_ALLOWED_ORIGINS = ("https://kyuperduper.github.io",)
+ALLOWED_ORIGIN_SUFFIXES = (".pages.dev",)
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def extra_allowed_origins() -> list[str]:
+    raw = os.environ.get("XYNX_ALLOWED_ORIGINS", "")
+    return [o.strip().rstrip("/").lower() for o in raw.split(",") if o.strip()]
+
+
+def origin_allowed(origin: str, extra: list[str] | None = None) -> bool:
+    """허용된 브라우저 출처인지 판단한다 (출처가 없으면 브라우저가 아님 — 토큰으로 검증)."""
+    origin = (origin or "").strip()
+    if not origin or origin == "null":
+        return False
+    extra = extra if extra is not None else extra_allowed_origins()
+    low = origin.rstrip("/").lower()
+    if low in extra:
+        return True
+    for pattern in extra:
+        if pattern.startswith("*.") and low.endswith(pattern[1:]):
+            return True
+    try:
+        parts = urllib.parse.urlsplit(low)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https"):
+        return False
+    host = (parts.hostname or "").lower()
+    if host in LOCAL_HOSTS:
+        return True
+    if low in DEFAULT_ALLOWED_ORIGINS:
+        return True
+    if parts.scheme == "https" and any(host.endswith(sfx) for sfx in ALLOWED_ORIGIN_SUFFIXES):
+        return True
+    return False
 
 
 def launch_disabled() -> bool:
@@ -90,11 +141,32 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
     def _cors(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
+        """허용 출처에만 CORS 헤더를 준다. `*`는 더 이상 쓰지 않는다."""
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and origin_allowed(origin, self.server.allowed_origins):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers",
-                         "Content-Type, Accept, Mcp-Session-Id, Authorization, X-Filename")
+                         "Content-Type, Accept, Mcp-Session-Id, Authorization, X-Filename, X-Xynx-Token")
         self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id")
+        self.send_header("Access-Control-Max-Age", "600")
+
+    def _origin_ok(self) -> bool:
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True                     # 비브라우저 클라이언트(curl·MCP) — 토큰으로 검증
+        return origin_allowed(origin, self.server.allowed_origins)
+
+    def _token_ok(self) -> bool:
+        token = getattr(self.server, "token", "") or ""
+        if not token:
+            return True
+        given = (self.headers.get("X-Xynx-Token") or "").strip()
+        auth = (self.headers.get("Authorization") or "").strip()
+        if not given and auth.lower().startswith("bearer "):
+            given = auth[7:].strip()
+        return hmac.compare_digest(given, token)
 
     def _json(self, status: int, payload) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -119,6 +191,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- routes ---------------------------------------------------------
     def do_OPTIONS(self) -> None:                        # noqa: N802
+        if not self._origin_ok():
+            self._json(403, {"ok": False, "error": "허용되지 않은 출처입니다"})
+            return
         self.send_response(204)
         self._cors()
         self.send_header("Content-Length", "0")
@@ -133,6 +208,7 @@ class Handler(BaseHTTPRequestHandler):
                 "tools": TOOL_NAMES, "deck": self.server.store.default_path,
                 "open_endpoint": "/open-pptx", "open_dir": self.server.open_dir,
                 "launch_disabled": self.server.no_launch, "platform": sys.platform,
+                "token_required": bool(getattr(self.server, "token", "")),
             })
             return
         if path in ("/", "/index.html"):
@@ -154,6 +230,9 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found", "path": path})
 
     def do_DELETE(self) -> None:                         # noqa: N802
+        if not self._origin_ok() or not self._token_ok():
+            self._json(401, {"ok": False, "error": "연결 토큰이 필요합니다 (X-Xynx-Token)"})
+            return
         self.send_response(204)
         self._cors()
         self.send_header("Content-Length", "0")
@@ -161,6 +240,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:                           # noqa: N802
         path = self.path.split("?")[0]
+        if not self._origin_ok():
+            self._json(403, {"ok": False, "error": "허용되지 않은 출처입니다"})
+            return
+        if not self._token_ok():
+            self._json(401, {"ok": False,
+                             "error": "브리지 연결 토큰이 필요합니다 — 서버 콘솔의 토큰을 X-Xynx-Token 헤더로 보내세요"})
+            return
         if path == "/open-pptx":
             self._handle_open_pptx()
             return
@@ -274,13 +360,19 @@ class Handler(BaseHTTPRequestHandler):
 class MCPServerHTTP(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 128
 
-    def __init__(self, addr, handler_cls, store: DeckStore, open_dir: str = "", no_launch: bool = False):
+    def __init__(self, addr, handler_cls, store: DeckStore, open_dir: str = "", no_launch: bool = False,
+                 token: str | None = None):
         super().__init__(addr, handler_cls)
         self.store = store
         self.mcp = MCPServer(store)
         self.open_dir = open_dir or os.path.join(store.root, "opened")
         self.no_launch = bool(no_launch) or launch_disabled()
+        self.token = (token if token is not None else os.environ.get("XYNX_BRIDGE_TOKEN", "")).strip()
+        if not self.token:
+            self.token = secrets.token_urlsafe(18)
+        self.allowed_origins = extra_allowed_origins()
 
 
 def main(argv=None) -> int:
@@ -291,19 +383,24 @@ def main(argv=None) -> int:
     ap.add_argument("--deck", default="deck.figdeck.json", help="기본 덱 파일 이름")
     ap.add_argument("--open-dir", default="", help="PowerPoint로 넘길 .pptx 저장 폴더 (기본 <root>/opened)")
     ap.add_argument("--no-launch", action="store_true", help="저장만 하고 앱은 실행하지 않음 (테스트·헤드리스)")
+    ap.add_argument("--token", default=None, help="브리지 연결 토큰 (기본: XYNX_BRIDGE_TOKEN 또는 임의 생성 후 출력)")
     ap.add_argument("--version", action="version", version=f"xynxppt-mcp {SERVER_VERSION}")
     args = ap.parse_args(argv)
 
     store = build_store(args)
     os.makedirs(store.root, exist_ok=True)
     open_dir = args.open_dir or os.path.join(store.root, "opened")
-    httpd = MCPServerHTTP((args.host, args.port), Handler, store, open_dir, args.no_launch)
+    httpd = MCPServerHTTP((args.host, args.port), Handler, store, open_dir, args.no_launch, args.token)
     host, port = httpd.server_address[:2]
     print(f"XynxPPT MCP {SERVER_VERSION} → http://{host}:{port}/mcp", flush=True)
     print(f"  root: {store.root}", flush=True)
     print(f"  deck: {store.default_path}", flush=True)
     print(f"  open: POST /open-pptx → {open_dir}" + ("  (launch off)" if httpd.no_launch else ""),
           flush=True)
+    print(f"  token: {httpd.token}", flush=True)
+    print("         웹 앱의 'PowerPoint 앱으로 열기' 창에 이 토큰을 붙여넣으세요 (헤더 X-Xynx-Token).", flush=True)
+    print(f"  origins: {', '.join(DEFAULT_ALLOWED_ORIGINS + tuple(extra_allowed_origins()))}"
+          " + 로컬(http://localhost, http://127.0.0.1)", flush=True)
     print(f"  tools: {', '.join(TOOL_NAMES)}", flush=True)
     try:
         httpd.serve_forever()

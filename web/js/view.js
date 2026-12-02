@@ -761,13 +761,39 @@
       this.updateZoomLabel();
     },
 
-    flashSaved: function () {
+    flashSaved: function () { this.setSaveStatus('saved'); },
+
+    /* 저장 상태 배지 — 실제 쓰기 결과만 '저장됨'으로 보여줍니다 */
+    setSaveStatus: function (state, detail) {
       var b = document.getElementById('saved-badge');
       if (!b) return;
+      var labels = {
+        pending: '변경됨',
+        saving: '저장 중…',
+        saved: '저장됨',
+        error: '저장 실패 · 미저장',
+        conflict: '다른 탭에서 수정됨 · 내 사본 보관',
+        'read-error': '읽기 오류 · 저장 잠금'
+      };
+      b.dataset.state = state;
+      b.textContent = labels[state] || state;
       b.hidden = false;
+      b.title = (detail && (detail.error || detail.reason)) || '';
+      var actions = document.getElementById('save-actions');
+      if (actions) {
+        actions.hidden = !(state === 'error' || state === 'conflict' || state === 'read-error');
+        var detach = document.getElementById('save-detach');
+        if (detach) detach.hidden = state !== 'conflict';
+        var reload = document.getElementById('save-reload');
+        if (reload) reload.hidden = state === 'read-error';
+      }
       clearTimeout(this._saveTimer);
-      var self = this;
-      this._saveTimer = setTimeout(function () { b.hidden = true; }, 1400);
+      if (state === 'saved') {
+        var self = this;
+        this._saveTimer = setTimeout(function () {
+          if (b.dataset.state === 'saved') b.hidden = true;
+        }, 1400);
+      }
     }
   };
 
@@ -776,5 +802,6 @@
   FD.bus.on('doc', function () { view.render(); });
   FD.bus.on('slide', function () { view.render(); });
   FD.bus.on('selection', function () { view.updateSelection(); FD.inspector && FD.inspector.update(); view.updateChrome(); });
-  FD.bus.on('saved', function () { view.flashSaved(); });
+  FD.bus.on('saved', function (res) { view.flashSaved(res); });
+  FD.bus.on('save-status', function (state, detail) { view.setSaveStatus(state, detail); });
 })(window.FD);

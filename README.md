@@ -74,7 +74,15 @@ AI 도구가 덱을 만들고 `.pptx`까지 내보낼 수 있습니다. 브라�
   JSZip은 저장소에 번들되어 있어 **오프라인에서도** 동작합니다(CDN 의존 없음).
 - **IndexedDB 자동 저장** (`xynxppt-db`) — 문서와 큰 이미지 data URL을 5MB localStorage 한계 없이 보관.
   예전 `localStorage` 문서는 첫 실행에서 자동으로 옮겨옵니다(마이그레이션).
+- **저장 안정화 (2.5)** — 문서에 `docId`·`rev`를 두고 저장 슬롯을 확인한 뒤 씁니다.
+  - 상태 배지가 `변경됨 → 저장 중… → 저장됨`을 실제 쓰기 결과대로 보여주고, 실패하면 **`저장 실패 · 미저장`**으로 남깁니다(거짓 “저장됨” 없음).
+    실패·충돌 시 **JSON 백업**·**복구 기록**·**새로고침** 버튼이 배지 옆에 뜹니다.
+  - 같은 덱을 **두 탭에서 고치면** 먼저 저장한 쪽을 덮어쓰지 않고 **충돌 사본**을 복구 기록에 보존합니다(내 편집을 새 덱으로 떼어내 저장할 수도 있습니다).
+  - **읽기 오류**는 “저장된 문서 없음”과 구분합니다. 읽지 못하면 데모 덱으로 덮어쓰지 않고 **다시 읽기 / JSON 열기 / 복구 사본 열기**를 제시하며 저장을 잠급니다.
+- **문서 복구 기록** — `PPTX 열기·병합`, `JSON 불러오기`, 충돌 직전 상태를 IndexedDB에 최대 20개 보관.
+  상단 열기 메뉴 → **복구 기록 열기**(또는 배지 옆 버튼)에서 목록을 보고 **새 사본으로 복원**하거나 **JSON으로 내려받습니다**.
 - **PWA** — `manifest.webmanifest` + 서비스 워커. 앱 셸과 PptxGenJS 번들을 캐시해 **오프라인 실행**.
+  활성화 시에는 **자기 앱 캐시(`xynxppt-` / `xynx-studio-shell-` 접두사)만** 지워, 같은 출처의 다른 앱 캐시는 건드리지 않습니다.
 - **Google Drive 백업/복원** — GIS(Google Identity Services) + Drive API v3 `drive.file` 스코프.
   모달을 열면 **“Google로 로그인”** 버튼이 맨 앞에 있고, Client ID 입력·발급 안내는
   **“고급 설정: 직접 Client ID 입력”** 안에 접혀 있습니다. `web/js/gdrive.js`의
@@ -92,6 +100,11 @@ AI 도구가 덱을 만들고 `.pptx`까지 내보낼 수 있습니다. 브라�
   `POST /open-pptx`로 보내고, 로컬 폴더(`local/opened`, `--open-dir`로 변경)에 저장한 뒤 OS 기본 앱
   (macOS `open` / Windows `os.startfile` / Linux `xdg-open`)으로 PowerPoint를 실행합니다.
   브리지가 없으면 실행 명령을 안내하는 모달이 뜹니다(테스트·헤드리스는 `XYNXPPT_NO_LAUNCH=1`로 저장만).
+  - **연결 토큰** — 서버를 켜면 콘솔에 `token: …`이 출력됩니다. 그 값을 웹 앱의 브리지 창에 한 번 붙여넣으면
+    `POST /open-pptx`·`POST /mcp` 같은 쓰기·실행 요청의 `X-Xynx-Token` 헤더로 전송됩니다(브라우저에만 저장).
+    `--token` 또는 `XYNX_BRIDGE_TOKEN`으로 고정할 수 있습니다.
+  - **허용 출처** — CORS는 `http://localhost:*`·`http://127.0.0.1:*`, `https://kyuperduper.github.io`,
+    `https://*.pages.dev` 만 허용합니다(그 외 출처는 preflight 403). 추가 출처는 `XYNX_ALLOWED_ORIGINS`(쉼표 구분)로 넣습니다.
 - **파일 연결(PWA `file_handlers`)** — 설치한 앱에서 `.pptx`·`.json`·`.figdeck.json`을 더블클릭하면
   `launchQueue`로 그 파일을 받아 바로 엽니다.
 - **내보내기** — `.pptx`(네이티브 객체), **PNG**(현재 슬라이드 2배 해상도 / 전체 zip), **PDF**(전체 슬라이드, 16:9·4:3 페이지),
@@ -161,7 +174,9 @@ curl -s localhost:4790/health | python3 -m json.tool
 ```bash
 python3 local/server.py --open-dir ~/Downloads     # 저장 위치 지정
 XYNXPPT_NO_LAUNCH=1 python3 local/server.py       # 저장만 (헤드리스·테스트)
+# 기동하면 브리지 연결 토큰이 콘솔에 출력됩니다 — 웹 앱 브리지 창에 한 번 붙여넣으세요
 curl -s -X POST localhost:4790/open-pptx \
+  -H "X-Xynx-Token: $XYNX_BRIDGE_TOKEN" \
   -H 'Content-Type: application/octet-stream' --data-binary @deck.pptx
 ```
 
@@ -171,8 +186,9 @@ curl -s -X POST localhost:4790/open-pptx \
 # stdio
 claude mcp add xynxppt -- python3 /path/to/xynxppt/local/mcp_server.py --root /path/to/decks
 
-# HTTP
-claude mcp add --transport http xynxppt http://localhost:4790/mcp
+# HTTP (브리지는 연결 토큰을 요구합니다 — 서버 콘솔에 출력된 값)
+claude mcp add --transport http xynxppt http://localhost:4790/mcp \
+  --header "X-Xynx-Token: <token>"
 ```
 
 **Cursor** — `~/.cursor/mcp.json`(또는 프로젝트 `.cursor/mcp.json`):
@@ -266,11 +282,11 @@ Google Drive 연동을 쓰려면 OAuth 클라이언트의 **승인된 JavaScript
 ## 검증
 
 ```bash
-./tests/run_all.sh            # E2E 74 + 루트 서빙(Cloudflare) + 내보내기 검증 + MCP·브리지 테스트 전부
-python3 tests/test_e2e.py     # E2E만 (74 케이스, 그중 .pptx Import·병합 7 + 우클릭·프레임·컴포넌트 10)
+./tests/run_all.sh            # E2E 80 + 루트 서빙(Cloudflare) + 내보내기 검증 + MCP·브리지 테스트 전부
+python3 tests/test_e2e.py     # E2E만 (80 케이스 — 저장 안정화·복구 6 포함)
 python3 tests/test_cf_pages.py # Cloudflare Pages 루트 서빙 회귀 (308 리다이렉트 · PWA 시작 경로 · SW 캐시)
-python3 tests/test_export.py  # 다운로드 → OOXML/python-pptx 내부 검증
-python3 tests/test_mcp.py     # MCP stdio·HTTP 핸드셰이크 + 도구 12종 + export/import 라운드트립
+python3 tests/test_export.py  # 다운로드 → OOXML/python-pptx 내부 검증 (frame·instance 웹/Python 패리티)
+python3 tests/test_mcp.py     # MCP stdio·HTTP 핸드셰이크 + 도구 12종 + 토큰·CORS + export/import 라운드트립
 python3 tests/verify_pptx.py tests/out/verify-parity.pptx --tables 1 --charts 1 --groups 1 \
         --notes "발표자 노트입니다" --text "매출"
 python3 tests/make_external_pptx.py        # python-pptx로 만든 '외부' 4:3 덱 (Import 검증용)
@@ -279,6 +295,15 @@ python3 tests/make_screenshots.py          # screenshots/ 재생성
 
 E2E는 `PLAYWRIGHT_BROWSERS_PATH` / `LD_LIBRARY_PATH` 로 크로미움을 찾습니다.
 `tests/run_all.sh`가 이 환경 경로를 자동으로 잡아 줍니다.
+
+검증 항목(2.5 저장 안정화):
+
+- **읽기 오류** — IndexedDB `doc` 읽기를 강제로 실패시켜도 데모 덱이 원본을 덮어쓰지 않고, 정상 재접속에서 원래 문서가 그대로 열림
+- **다중 탭 충돌** — A에서 제목, B에서 노트를 고쳐 저장하면 B는 덮어쓰지 않고 충돌 사본을 복구 기록에 남기며, 저장 슬롯에는 A의 편집이 남음
+- **저장 실패** — `store.set`이 거부되면 `saved` 이벤트/배지가 나오지 않고 `save-error`·`미저장` 상태와 원클릭 JSON 백업이 나옴
+- **복구 스냅샷** — PPTX 열기·JSON 불러오기 직전 스냅샷이 생기고 새 사본으로 복원(복원 전 상태도 다시 스냅샷)
+- **서비스 워커 캐시** — 같은 출처의 무관한 캐시가 activate 뒤에도 남고, 이전 셸 캐시는 정리됨
+- **frame·instance 패리티** — 같은 덱을 웹(PptxGenJS)과 Python(python-pptx)으로 내보내 자식 텍스트·좌표(≤1px)·배경색이 일치
 
 검증 항목(3차 확장):
 
@@ -396,3 +421,4 @@ figdeck/                  # 저장소 이름은 xynxppt
   첫 런 스타일로 단순화되고, 표 열 너비·행 높이는 균등으로 펴지며, SmartArt·애니메이션·전환은 무시됩니다.
   프리셋 도형 외 모양(화살표·쉐브론·프리스폼 등)은 사각형으로 근사합니다.
 - MCP `export_pptx`는 그룹을 **자식 위치를 유지한 채 평탄화**합니다(그룹 개체 자체는 내보내지 않음).
+  프레임·인스턴스도 웹 내보내기와 같게 **배경 도형 + 자식 객체**로 나갑니다(자식 좌표는 절대 좌표로 보존).

@@ -122,6 +122,11 @@ def new_element(kind: str, **patch: Any) -> Dict[str, Any]:
     if kind == "group":
         el["fill"] = None
         el["children"] = []
+    if kind == "frame":
+        el.update({"children": [], "fill": "#FFFFFF", "clipContent": True, "w": 480, "h": 320})
+    if kind == "instance":
+        el.update({"children": [], "fill": None, "componentId": None, "self": None,
+                   "syncW": None, "syncH": None})
     if kind == "table":
         rows = int(patch.get("rows") or 3)
         cols = int(patch.get("cols") or 3)
@@ -158,7 +163,8 @@ def default_name(el: Dict[str, Any]) -> str:
     if kind == "table":
         return f"표 {el.get('rows', 0)}×{el.get('cols', 0)}"
     return {"rect": "사각형", "ellipse": "원", "line": "선", "text": "텍스트",
-            "image": "이미지", "table": "표", "chart": "차트", "group": "그룹"}.get(kind, "요소")
+            "image": "이미지", "table": "표", "chart": "차트", "group": "그룹",
+            "frame": "프레임", "instance": "인스턴스"}.get(kind, "요소")
 
 
 def blank_slide(name: str = "") -> Dict[str, Any]:
@@ -174,6 +180,25 @@ def create_doc(title: str = "Untitled deck", aspect: str = "16:9") -> Dict[str, 
            "aspect": aspect, "slideW": w, "slideH": h, "slides": []}
     doc["slides"].append(blank_slide("슬라이드 1"))
     return doc
+
+
+CONTAINER_KINDS = ("group", "frame", "instance")
+
+
+def _normalize_container(merged: Dict[str, Any], el: Dict[str, Any]) -> Dict[str, Any]:
+    """group·frame·instance 의 자식(과 instance 의 self)을 정규화한다."""
+    if merged["type"] in CONTAINER_KINDS:
+        merged["children"] = [normalize_element(c) for c in (el.get("children") or [])]
+    if merged["type"] == "instance":
+        self_el = el.get("self")
+        if isinstance(self_el, dict) and self_el:
+            base_self = new_element("rect", id=self_el.get("id") or uid("el_"))
+            merged_self = {**base_self, **self_el}
+            merged_self["children"] = []
+            merged["self"] = merged_self
+        else:
+            merged["self"] = None
+    return merged
 
 
 def normalize_doc(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -200,8 +225,8 @@ def normalize_doc(doc: Dict[str, Any]) -> Dict[str, Any]:
             base = new_element(el.get("type") or "rect", id=el.get("id") or uid("el_"))
             merged = {**base, **el}
             merged["id"] = el.get("id") or base["id"]
-            if merged["type"] == "group":
-                merged["children"] = [normalize_element(c) for c in (el.get("children") or [])]
+            if merged["type"] in CONTAINER_KINDS:
+                merged = _normalize_container(merged, el)
             if merged["type"] == "table":
                 rows = int(merged.get("rows") or len(merged.get("cells") or []) or 1)
                 cols = int(merged.get("cols") or ((merged.get("cells") or [[None]])[0].__len__()) or 1)
@@ -231,8 +256,8 @@ def normalize_element(el: Dict[str, Any]) -> Dict[str, Any]:
     base = new_element(el.get("type") or "rect", id=el.get("id") or uid("el_"))
     merged = {**base, **el}
     merged["id"] = el.get("id") or base["id"]
-    if merged["type"] == "group":
-        merged["children"] = [normalize_element(c) for c in (el.get("children") or [])]
+    if merged["type"] in CONTAINER_KINDS:
+        merged = _normalize_container(merged, el)
     if not merged.get("name"):
         merged["name"] = default_name(merged)
     return merged
@@ -248,7 +273,7 @@ def doc_stats(doc: Dict[str, Any]) -> Dict[str, int]:
         for el in elements:
             stats["elements"] += 1
             kind = el.get("type")
-            if kind == "group":
+            if kind in CONTAINER_KINDS:
                 stats["groups"] += 1
                 walk(el.get("children") or [])
             else:
@@ -311,7 +336,7 @@ class DeckStore:
         for el in slide["elements"]:
             if el["id"] == element_id:
                 return el
-            if el.get("type") == "group":
+            if el.get("type") in CONTAINER_KINDS:
                 for child in el.get("children") or []:
                     if child["id"] == element_id:
                         return child
@@ -323,7 +348,7 @@ class DeckStore:
             if el["id"] == element_id:
                 slide["elements"].remove(el)
                 return True
-            if el.get("type") == "group":
+            if el.get("type") in CONTAINER_KINDS:
                 for child in list(el.get("children") or []):
                     if child["id"] == element_id:
                         el["children"].remove(child)
@@ -632,12 +657,24 @@ def add_element_to_slide(slide, el: Dict[str, Any]) -> None:
     kind = el.get("type")
     if el.get("visible") is False:
         return
-    if kind == "group":
-        # native groups are flattened: children keep their on-screen position
+    if kind in CONTAINER_KINDS:
+        # 웹 내보내기와 같게: 컨테이너의 배경(frame/instance)을 먼저 그린 뒤, 자식은 화면 위치를 유지해 펼친다.
+        bg = el if kind == "frame" else (el.get("self") or {} if kind == "instance" else None)
+        if isinstance(bg, dict) and bg:
+            has_paint = bool(bg.get("fill")) or bg.get("fillType") == "gradient" or \
+                (bg.get("stroke") and float(bg.get("strokeWidth") or 0) > 0)
+            if has_paint:
+                shape_el = dict(bg)
+                shape_el.update({"type": "rect", "rotation": 0, "text": "",
+                                 "x": el.get("x", 0), "y": el.get("y", 0),
+                                 "w": max(1, el.get("w") or 1), "h": max(1, el.get("h") or 1)})
+                _add_shape(slide, shape_el)
+        ox = float(el.get("x") or 0)
+        oy = float(el.get("y") or 0)
         for child in el.get("children") or []:
             moved = copy.deepcopy(child)
-            moved["x"] = round1(float(child.get("x", 0)) + float(el.get("x", 0)))
-            moved["y"] = round1(float(child.get("y", 0)) + float(el.get("y", 0)))
+            moved["x"] = round1(float(child.get("x", 0)) + ox)
+            moved["y"] = round1(float(child.get("y", 0)) + oy)
             add_element_to_slide(slide, moved)
         return
     if kind == "text":

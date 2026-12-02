@@ -26,8 +26,10 @@ PORT = 8791
 EMU_PER_PX = 914400 / 96  # 9525
 
 
-class Srv(socketserver.TCPServer):
+class Srv(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 128
 
 
 def make_doc(image_data_url):
@@ -96,6 +98,52 @@ def make_parity_doc():
                  "bullet": True, "lineHeight": 1.5}]
         }]
     }
+
+
+def make_container_doc():
+    """frame·instance 공통 테스트 덱 — 웹(PptxGenJS)과 Python(python-pptx) 두 경로에 같은 파일을 쓴다."""
+    return {
+        "app": "figdeck", "version": 2, "title": "Container Parity",
+        "aspect": "16:9", "slideW": 1280, "slideH": 720,
+        "slides": [{
+            "name": "컨테이너", "background": "#FFFFFF", "notes": "",
+            "elements": [
+                {"type": "frame", "name": "프레임", "x": 80, "y": 80, "w": 480, "h": 300,
+                 "fill": "#F2F0FF", "stroke": "#6E5BFF", "strokeWidth": 3, "radius": 18,
+                 "clipContent": True,
+                 "children": [
+                     {"type": "text", "name": "프레임 안 텍스트", "x": 24, "y": 24, "w": 400, "h": 60,
+                      "text": "프레임 자식", "fontSize": 28, "color": "#101828"}]},
+                {"type": "instance", "name": "인스턴스", "x": 640, "y": 80, "w": 400, "h": 240,
+                 "componentId": None,
+                 "self": {"type": "rect", "fill": "#E9F8F2", "radius": 14, "clipContent": True},
+                 "children": [
+                     {"type": "text", "name": "인스턴스 텍스트", "x": 20, "y": 40, "w": 340, "h": 60,
+                      "text": "인스턴스 자식", "fontSize": 24, "color": "#101828"}]}]}]
+    }
+
+
+def text_boxes(path):
+    """PPTX 안의 텍스트 상자 → {텍스트: (x,y,w,h) px} (비교용)."""
+    from pptx import Presentation
+    out = {}
+    for sh in Presentation(path).slides[0].shapes:
+        if sh.has_text_frame and sh.text_frame.text.strip():
+            out[sh.text_frame.text.strip()] = (sh.left / EMU_PER_PX, sh.top / EMU_PER_PX,
+                                               sh.width / EMU_PER_PX, sh.height / EMU_PER_PX)
+    return out
+
+
+def solid_fills(path):
+    from pptx import Presentation
+    colors = []
+    for sh in Presentation(path).slides[0].shapes:
+        try:
+            if sh.fill.type is not None:
+                colors.append(str(sh.fill.fore_color.rgb))
+        except Exception:  # noqa: BLE001
+            pass
+    return colors
 
 
 def main():
@@ -307,6 +355,54 @@ def main():
         check("글머리 buChar 3개", pxml.count("<a:buChar") == 3, str(pxml.count("<a:buChar")))
         check("자간 spc 속성", 'spc="150"' in pxml, "")
         check("드롭섀도 outerShdw", "<a:outerShdw" in pxml, "")
+
+        # 그라데이션·드롭섀도 같은 포스트패스 대상이 아닌 요소가 있어도 frame·instance 는 손실 없이 나간다
+
+
+        # ── frame · instance: 웹 경로와 Python 경로가 같은 덱을 같게 내보낸다 ──
+        container_doc = make_container_doc()
+        page.evaluate("t => FigDeck.loadJsonText(t, {noSnapshot: true})", _json.dumps(container_doc))
+        page.wait_for_timeout(400)
+        with page.expect_download(timeout=60000) as dl4:
+            page.click("[data-testid=btn-export]")
+        path_web = os.path.join(OUT, "verify-containers-web.pptx")
+        dl4.value.save_as(path_web)
+        print(f"\nframe·instance 웹 내보내기 → {path_web} ({os.path.getsize(path_web)} bytes)")
+        res4, _m4 = inspect(path_web, expect_slides=1, expect_aspect="16:9",
+                            expect_texts=["프레임 자식", "인스턴스 자식"])
+        print(res4.report())
+        if not res4.ok:
+            failures += len(res4.failures())
+
+        # Python 경로 — 같은 덱을 local/deck.py 로 직접 내보낸다
+        sys.path.insert(0, os.path.join(ROOT, "local"))
+        import deck as deck_mod  # noqa: E402
+        path_py = os.path.join(OUT, "verify-containers-py.pptx")
+        try:
+            deck_mod.export_pptx(container_doc, path_py)
+            check("Python: frame·instance 중단 없이 내보냄", True)
+        except Exception as exc:  # noqa: BLE001
+            check("Python: frame·instance 중단 없이 내보냄", False, f"{type(exc).__name__}: {exc}")
+            path_py = None
+        if path_py:
+            res5, _m5 = inspect(path_py, expect_slides=1, expect_aspect="16:9",
+                                expect_texts=["프레임 자식", "인스턴스 자식"])
+            print(res5.report())
+            if not res5.ok:
+                failures += len(res5.failures())
+            web_boxes, py_boxes = text_boxes(path_web), text_boxes(path_py)
+            for text in ("프레임 자식", "인스턴스 자식"):
+                check(f"양쪽 경로에 '{text}'", text in web_boxes and text in py_boxes,
+                      f"web={list(web_boxes)} py={list(py_boxes)}")
+                if text in web_boxes and text in py_boxes:
+                    dw = max(abs(a - b) for a, b in zip(web_boxes[text][:2], py_boxes[text][:2]))
+                    check(f"'{text}' 위치 일치(≤2px)", dw <= 2.0, f"차이 {dw:.1f}px")
+            check("프레임 자식 절대 위치(x=104)", abs(py_boxes.get("프레임 자식", (0,))[0] - 104) <= 1.5,
+                  str(py_boxes.get("프레임 자식")))
+            check("frame·instance 배경색 양쪽 유지",
+                  {"F2F0FF", "E9F8F2"}.issubset(set(solid_fills(path_web)))
+                  and {"F2F0FF", "E9F8F2"}.issubset(set(solid_fills(path_py))),
+                  f"web={solid_fills(path_web)} py={solid_fills(path_py)}")
 
         check("콘솔 에러 없음", errors == [], str(errors[:3]))
         browser.close()

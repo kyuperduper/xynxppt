@@ -158,8 +158,8 @@
     }
 
     document.getElementById('doc-title').addEventListener('change', function () {
-      FD.model.doc.title = this.value || 'Untitled deck';
-      FD.model.save();
+      var value = this.value;
+      FD.model.tx(function () { FD.model.doc.title = value || 'Untitled deck'; });
     });
     document.getElementById('image-input').addEventListener('change', function (e) {
       var f = e.target.files && e.target.files[0];
@@ -243,6 +243,13 @@
           setOpen(false);
           var input = document.getElementById('file-load-json');
           if (input) input.click();
+        });
+      }
+      var recoveryBtn = menu.querySelector('[data-open-recovery]');
+      if (recoveryBtn) {
+        recoveryBtn.addEventListener('click', function () {
+          setOpen(false);
+          openRecovery();
         });
       }
     }
@@ -551,7 +558,6 @@
     if (meta && (lower === 's')) {
       e.preventDefault();
       FD.model.saveNow();
-      FD.view.flashSaved();
       FD.exporter.exportJson();
       FD.toast('JSON 파일로 저장했어요');
       return;
@@ -620,6 +626,190 @@
     }
   }
 
+  /* ───────────── save status · recovery · read error ───────────── */
+  function whenLabel(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var now = new Date();
+    var hm = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+    var sameDay = d.toDateString() === now.toDateString();
+    if (sameDay) return hm;
+    var diff = (now - d) / 86400000;
+    if (diff < 1.5) return '어제 ' + hm;   /* 어제 / 자정 무렵 */
+    return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + hm;
+  }
+
+  function emitStatus() {
+    FD.view.setSaveStatus(FD.model.saveState, FD.model.saveDetail);
+  }
+
+  function bindSaveActions() {
+    FD.bus.on('save-error', function () {
+      FD.toast('자동 저장에 실패했어요 — 복구 기록에서 JSON으로 백업할 수 있어요', true);
+    });
+    FD.bus.on('save-conflict', function () {
+      FD.toast('다른 탭이 먼저 저장했어요 — 내 편집은 복구 기록에 보관했습니다', true);
+    });
+
+    var backup = document.getElementById('save-backup-json');
+    if (backup) backup.addEventListener('click', function () { FD.exporter.exportJson(); });
+    var rec = document.getElementById('save-recovery');
+    if (rec) rec.addEventListener('click', openRecovery);
+    var reload = document.getElementById('save-reload');
+    if (reload) reload.addEventListener('click', function () { window.location.reload(); });
+    var detach = document.getElementById('save-detach');
+    if (detach) detach.addEventListener('click', function () {
+      FD.model.detachToNewDoc().then(function (res) {
+        if (res && res.status === 'saved') FD.toast('내 편집을 새 덱으로 저장했어요');
+        else FD.toast('새 덱으로 저장하지 못했어요 — JSON으로 백업하세요', true);
+      });
+    });
+    emitStatus();
+  }
+
+  function openRecovery() {
+    var modal = document.getElementById('recovery-modal');
+    if (!modal) return;
+    modal.hidden = false;
+    renderRecovery();
+  }
+
+  function closeRecovery() {
+    var modal = document.getElementById('recovery-modal');
+    if (modal) modal.hidden = true;
+  }
+
+  function renderRecovery() {
+    var list = document.getElementById('recovery-list');
+    if (!list) return;
+    list.innerHTML = '<div class="drive-empty">불러오는 중…</div>';
+    FD.model.listSnapshots().then(function (items) {
+      list.innerHTML = '';
+      if (!items || !items.length) {
+        list.innerHTML = '<div class="drive-empty" data-testid="recovery-empty">아직 복구 기록이 없어요. PPTX 병합·열기, JSON 불러오기 직전에 자동으로 만들어집니다.</div>';
+        return;
+      }
+      items.forEach(function (item) {
+        var row = document.createElement('div');
+        row.className = 'recovery-row' + (item.kind === 'conflict' ? ' is-conflict' : '');
+        row.dataset.testid = 'recovery-row-' + item.id;
+        row.dataset.snapshot = item.id;
+
+        var info = document.createElement('div');
+        info.className = 'recovery-info';
+        info.innerHTML = '<b>' + FD.esc(item.label || '복구 지점') + '</b>' +
+          '<i>' + FD.esc(whenLabel(item.at)) + ' · ' + item.slideCount + '장 · ' + FD.esc(item.title || 'Untitled deck') + '</i>';
+
+        var actions = document.createElement('div');
+        actions.className = 'recovery-actions';
+
+        var open = document.createElement('button');
+        open.className = 'txt-btn';
+        open.dataset.testid = 'recovery-restore';
+        open.textContent = '새 사본으로 복원';
+        open.addEventListener('click', function () {
+          open.disabled = true;
+          FD.model.restoreSnapshot(item.id).then(function (doc) {
+            closeRecovery();
+            FD.view.render();
+            FD.view.fit();
+            FD.toast('복구 사본을 열었어요 · ' + doc.slides.length + '장');
+          }).catch(function (e) {
+            open.disabled = false;
+            FD.toast((e && e.message) || '복구하지 못했어요', true);
+          });
+        });
+
+        var json = document.createElement('button');
+        json.className = 'txt-btn';
+        json.dataset.testid = 'recovery-json';
+        json.textContent = 'JSON';
+        json.addEventListener('click', function () {
+          FD.model.getSnapshot(item.id).then(function (entry) {
+            if (!entry || !entry.doc) return;
+            var blob = new Blob([JSON.stringify(entry.doc, null, 2)], { type: 'application/json' });
+            FD.downloadBlob(blob, FD.exporter.safeName(entry.doc.title) + '-recovery.figdeck.json');
+            FD.toast('복구 사본을 JSON으로 저장했어요');
+          });
+        });
+
+        var del = document.createElement('button');
+        del.className = 'txt-btn danger';
+        del.dataset.testid = 'recovery-delete';
+        del.textContent = '삭제';
+        del.addEventListener('click', function () {
+          FD.model.deleteSnapshot(item.id).then(renderRecovery);
+        });
+
+        actions.appendChild(open);
+        actions.appendChild(json);
+        actions.appendChild(del);
+        row.appendChild(info);
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+    });
+  }
+
+  function bindRecovery() {
+    var close = document.getElementById('recovery-close');
+    if (close) close.addEventListener('click', closeRecovery);
+    var modal = document.getElementById('recovery-modal');
+    if (modal) modal.addEventListener('click', function (e) { if (e.target === modal) closeRecovery(); });
+    var fromSave = document.getElementById('save-recovery');
+    if (fromSave) fromSave.addEventListener('click', openRecovery);
+  }
+
+  function showReadError() {
+    var modal = document.getElementById('read-error-modal');
+    if (!modal) return;
+    var detail = document.getElementById('read-error-detail');
+    if (detail) {
+      detail.hidden = false;
+      detail.textContent = '오류: ' + (FD.model.loadError || '알 수 없는 읽기 오류');
+    }
+    modal.hidden = false;
+  }
+
+  function bindReadError() {
+    var modal = document.getElementById('read-error-modal');
+    var close = document.getElementById('read-error-close');
+    function hide() { if (modal) modal.hidden = true; }
+    if (close) close.addEventListener('click', hide);
+    var retry = document.getElementById('read-retry');
+    if (retry) retry.addEventListener('click', function () {
+      retry.disabled = true;
+      FD.model.reloadFromStore().then(function (res) {
+        retry.disabled = false;
+        if (res && res.status === 'ok') {
+          hide();
+          FD.view.render();
+          FD.view.fit();
+          FD.toast('저장된 문서를 다시 읽었어요');
+        } else {
+          showReadError();
+          FD.toast('아직 읽을 수 없어요 — 원본은 그대로입니다', true);
+        }
+      });
+    });
+    var json = document.getElementById('read-open-json');
+    if (json) json.addEventListener('click', function () {
+      var input = document.getElementById('file-load-json');
+      if (input) input.click();
+    });
+    var rec = document.getElementById('read-recovery');
+    if (rec) rec.addEventListener('click', openRecovery);
+    var fresh = document.getElementById('read-new-deck');
+    if (fresh) fresh.addEventListener('click', function () {
+      FD.model.startNewDeck().then(function (res) {
+        hide();
+        FD.view.render();
+        FD.view.fit();
+        FD.toast(res && res.status === 'saved' ? '새 덱을 시작했어요' : '저장하지 못했어요 — JSON으로 백업하세요', !(res && res.status === 'saved'));
+      });
+    });
+  }
+
   /* ───────────── PWA file_handlers (OS에서 .pptx/.json 연결로 실행) ───────────── */
   var launch = { supported: false, last: null, deliver: null };
 
@@ -666,10 +856,14 @@
       bindPaste();
       bindDrop();
       bindLaunchQueue();
+      bindSaveActions();
+      bindRecovery();
+      bindReadError();
 
       FD.view.zoom = FD.view.fitZoom();
       FD.view.render();
       FD.view.fit();
+      if (FD.model.loadState === 'error') showReadError();
 
       document.addEventListener('keydown', function (e) {
         if (e.code === 'Space' && !isTyping(e)) {
@@ -689,7 +883,7 @@
 
       /* expose a small API for automation / tests */
       window.FigDeck = {
-        version: '2.4.1',
+        version: '2.5.0',
         getDoc: function () { return FD.clone(FD.model.doc); },
         getState: function () {
           return {
@@ -802,6 +996,17 @@
         toggleNotes: function (v) { FD.view.toggleNotes(v); },
         setTransition: function (kind) { FD.model.setTransition(FD.state.currentSlideId, kind); },
         insertImage: insertImage,
+        saveStatus: function () {
+          return { state: FD.model.saveState, detail: FD.model.saveDetail ? FD.clone(FD.model.saveDetail) : null,
+                   loadState: FD.model.loadState, loadError: FD.model.loadError,
+                   rev: FD.model.doc ? FD.model.doc.rev : null, docId: FD.model.doc ? FD.model.doc.docId : null };
+        },
+        reloadFromStore: function () { return FD.model.reloadFromStore(); },
+        snapshots: function () { return FD.model.listSnapshots(); },
+        snapshotNow: function (label) { return FD.model.snapshot({ label: label || '수동 복구 지점', kind: 'manual' }); },
+        restoreSnapshot: function (id) { return FD.model.restoreSnapshot(id); },
+        openRecovery: openRecovery,
+        detachToNewDoc: function () { return FD.model.detachToNewDoc(); },
         storeInfo: function () {
           return Object.assign(FD.store.info(), { bytes: JSON.stringify(FD.model.doc).length });
         },
@@ -832,6 +1037,7 @@
         localBridge: {
           base: function () { return FD.localBridge.base; },
           setBase: function (b) { return FD.localBridge.setBase(b); },
+          setToken: function (t) { return FD.localBridge.setToken(t); },
           probe: function () { return FD.localBridge.probe(); },
           status: function () {
             return { base: FD.localBridge.base, connected: FD.localBridge.isConnected(),

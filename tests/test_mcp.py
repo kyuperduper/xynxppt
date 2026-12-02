@@ -14,12 +14,13 @@ import base64
 import hashlib
 import json
 import os
-import select
+import queue
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -28,6 +29,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MCP = os.path.join(ROOT, "local", "mcp_server.py")
 HTTP = os.path.join(ROOT, "local", "server.py")
 OUT = os.path.join(ROOT, "tests", "out")
+
+# 브리지는 쓰기·실행 요청에 연결 토큰을 요구한다 (서버 기동 시 콘솔 출력 / XYNX_BRIDGE_TOKEN)
+BRIDGE_TOKEN = "mcp-test-token"
 
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import verify_pptx  # noqa: E402
@@ -60,11 +64,22 @@ class StdioClient:
             text=True, bufsize=1, cwd=ROOT,
         )
         self.next_id = 0
+        self._lines: "queue.Queue[str]" = queue.Queue()
+        # Windows 파이프에서는 select.select()가 동작하지 않으므로 리더 스레드로 읽는다
+        self._reader = threading.Thread(target=self._pump, daemon=True)
+        self._reader.start()
+
+    def _pump(self) -> None:
+        try:
+            for line in self.proc.stdout:            # type: ignore[union-attr]
+                self._lines.put(line)
+        finally:
+            self._lines.put("")
 
     def _readline(self, timeout: float = 30.0) -> str:
-        assert self.proc.stdout is not None
-        ready, _, _ = select.select([self.proc.stdout], [], [], timeout)
-        if not ready:
+        try:
+            line = self._lines.get(timeout=timeout)
+        except queue.Empty:
             err = ""
             if self.proc.stderr is not None:
                 try:
@@ -72,7 +87,7 @@ class StdioClient:
                 except Exception:  # noqa: BLE001
                     err = ""
             raise TimeoutError(f"MCP 응답이 없습니다. stderr:\n{err}")
-        return self.proc.stdout.readline()
+        return line
 
     def send(self, message: dict) -> None:
         assert self.proc.stdin is not None
@@ -127,25 +142,36 @@ def free_port() -> int:
     return port
 
 
-def http_post(port: int, payload: dict, path: str = "/mcp") -> tuple[int, dict | None]:
+def http_post(port: int, payload: dict, path: str = "/mcp", token: str | None = BRIDGE_TOKEN,
+              origin: str | None = None) -> tuple[int, dict | None]:
     data = json.dumps(payload, ensure_ascii=False).encode()
-    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data,
-                                 headers={"Content-Type": "application/json",
-                                          "Accept": "application/json, text/event-stream"})
-    with urllib.request.urlopen(req, timeout=30) as res:
-        body = res.read()
-        return res.status, (json.loads(body) if body else None)
+    headers = {"Content-Type": "application/json",
+               "Accept": "application/json, text/event-stream"}
+    if token:
+        headers["X-Xynx-Token"] = token
+    if origin:
+        headers["Origin"] = origin
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as res:
+            body = res.read()
+            return res.status, (json.loads(body) if body else None)
+    except urllib.error.HTTPError as exc:
+        body = exc.read()
+        return exc.code, (json.loads(body) if body else None)
 
 
-def http_get(port: int, path: str) -> tuple[int, dict | None]:
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=15) as res:
+def http_get(port: int, path: str, origin: str | None = None) -> tuple[int, dict | None]:
+    headers = {"Origin": origin} if origin else {}
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers)
+    with urllib.request.urlopen(req, timeout=15) as res:
         body = res.read()
         return res.status, json.loads(body) if body else None
 
 
 def http_post_raw(port: int, body: bytes, content_type: str, path: str = "/open-pptx",
                   headers: dict | None = None) -> tuple[int, dict | None]:
-    hdrs = {"Content-Type": content_type}
+    hdrs = {"Content-Type": content_type, "X-Xynx-Token": BRIDGE_TOKEN}
     hdrs.update(headers or {})
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body, headers=hdrs)
     try:
@@ -313,9 +339,10 @@ def test_stdio(tmp: str) -> None:
 def test_http(tmp: str) -> None:
     print("\n── MCP HTTP transport (/mcp) ────────────────────────")
     port = free_port()
+    env = dict(os.environ, XYNX_BRIDGE_TOKEN=BRIDGE_TOKEN)
     proc = subprocess.Popen([sys.executable, HTTP, "--port", str(port), "--root", tmp],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, cwd=ROOT)
+                            stderr=subprocess.PIPE, text=True, cwd=ROOT, env=env)
     try:
         deadline = time.time() + 20
         health = None
@@ -330,6 +357,30 @@ def test_http(tmp: str) -> None:
         if health:
             eq("health.version", health.get("version"), "2.1.0")
             eq("health.tools", len(health.get("tools") or []), 12)
+            eq("health.token_required", health.get("token_required"), True)
+            check("health 토큰을 노출하지 않음", "token" not in "".join(health.keys()) or
+                  BRIDGE_TOKEN not in json.dumps(health), str(health)[:80])
+
+        # 토큰 없는 쓰기 요청은 거부된다
+        status, denied = http_post(port, {"jsonrpc": "2.0", "id": 9, "method": "tools/list"}, token=None)
+        eq("토큰 없는 POST /mcp → 401", status, 401)
+        check("토큰 오류문", "토큰" in str((denied or {}).get("error")), str(denied)[:100])
+        status, denied = http_post(port, {"jsonrpc": "2.0", "id": 9, "method": "tools/list"}, token="wrong-token")
+        eq("잘못된 토큰 → 401", status, 401)
+
+        # 허용되지 않은 브라우저 출처는 CORS 단계에서 거부된다
+        status, bad_origin = http_post(port, {"jsonrpc": "2.0", "id": 9, "method": "tools/list"},
+                                       origin="https://evil.example.com")
+        eq("허용되지 않은 Origin → 403", status, 403)
+        status, ok_origin = http_post(port, {"jsonrpc": "2.0", "id": 9, "method": "tools/list"},
+                                      origin="https://kyuperduper.github.io")
+        eq("허용 Origin(배포 앱) → 200", status, 200)
+        status, local_origin = http_post(port, {"jsonrpc": "2.0", "id": 10, "method": "tools/list"},
+                                         origin="http://localhost:8000")
+        eq("허용 Origin(로컬) → 200", status, 200)
+        status, pages_origin = http_post(port, {"jsonrpc": "2.0", "id": 11, "method": "tools/list"},
+                                         origin="https://xynxppt.pages.dev")
+        eq("허용 Origin(*.pages.dev) → 200", status, 200)
 
         status, init = http_post(port, {"jsonrpc": "2.0", "id": 1, "method": "initialize",
                                         "params": {"protocolVersion": "2025-03-26",
@@ -369,7 +420,8 @@ def test_http(tmp: str) -> None:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/mcp",
                                      data=json.dumps({"jsonrpc": "2.0",
                                                       "method": "notifications/initialized"}).encode(),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json",
+                                              "X-Xynx-Token": BRIDGE_TOKEN})
         with urllib.request.urlopen(req, timeout=10) as res:
             eq("notification 상태", res.status, 202)
 
@@ -391,7 +443,7 @@ def test_open_pptx(tmp: str) -> None:
     print("\n── 로컬 브리지 (/open-pptx) ─────────────────────")
     port = free_port()
     open_dir = os.path.join(tmp, "opened")
-    env = dict(os.environ, XYNXPPT_NO_LAUNCH="1")
+    env = dict(os.environ, XYNXPPT_NO_LAUNCH="1", XYNX_BRIDGE_TOKEN=BRIDGE_TOKEN)
     proc = subprocess.Popen([sys.executable, HTTP, "--port", str(port), "--root", tmp,
                              "--open-dir", open_dir],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -458,6 +510,13 @@ def test_open_pptx(tmp: str) -> None:
         eq("dryRun 요청 상태", status, 200)
         eq("dryRun 요청 저장", os.path.isfile(os.path.join(open_dir, "dry.pptx")), True)
 
+        # 토큰 없는 실행 요청은 저장조차 하지 않는다
+        status, noauth = http_post_raw(port, json.dumps({"name": "nope.pptx",
+                                                         "data": base64.b64encode(pptx).decode()}).encode(),
+                                       "application/json", headers={"X-Xynx-Token": ""})
+        eq("토큰 없는 /open-pptx → 401", status, 401)
+        eq("토큰 없는 요청은 파일을 쓰지 않음", os.path.isfile(os.path.join(open_dir, "nope.pptx")), False)
+
         status, bad = http_post_raw(port, json.dumps({"name": "x.pptx",
                                                       "data": base64.b64encode(b"hello").decode()}).encode(),
                                     "application/json")
@@ -480,6 +539,64 @@ def test_open_pptx(tmp: str) -> None:
             proc.kill()
 
 
+def test_container_export(tmp: str) -> None:
+    """frame·instance 가 든 덱도 Python/MCP 내보내기가 중단하지 않고 네이티브 PPTX로 만든다."""
+    print("\n── frame · instance 내보내기 (Python 경로) ─────────")
+    sys.path.insert(0, os.path.join(ROOT, "local"))
+    import deck as deck_mod  # noqa: E402
+
+    doc = {
+        "app": "figdeck", "version": 2, "title": "Frame Instance",
+        "aspect": "16:9", "slideW": 1280, "slideH": 720,
+        "slides": [{"name": "컨테이너", "background": "#FFFFFF", "elements": [
+            {"type": "frame", "name": "프레임", "x": 80, "y": 80, "w": 480, "h": 300,
+             "fill": "#F2F0FF", "stroke": "#6E5BFF", "strokeWidth": 3, "radius": 18, "clipContent": True,
+             "children": [
+                 {"type": "text", "name": "프레임 안 텍스트", "x": 24, "y": 24, "w": 400, "h": 60,
+                  "text": "프레임 자식", "fontSize": 28, "color": "#101828"}]},
+            {"type": "instance", "name": "인스턴스", "x": 640, "y": 80, "w": 400, "h": 240,
+             "componentId": None,
+             "self": {"type": "rect", "fill": "#E9F8F2", "radius": 14, "clipContent": True},
+             "children": [
+                 {"type": "text", "name": "인스턴스 텍스트", "x": 20, "y": 40, "w": 340, "h": 60,
+                  "text": "인스턴스 자식", "fontSize": 24, "color": "#101828"}]}]}]
+    }
+    out = os.path.join(tmp, "containers.pptx")
+    try:
+        res = deck_mod.export_pptx(doc, out)
+        eq("frame·instance 내보내기 성공", res.get("slides"), 1)
+    except Exception as exc:  # noqa: BLE001
+        check("frame·instance 내보내기 성공", False, f"{type(exc).__name__}: {exc}")
+        return
+
+    insp, _ = verify_pptx.inspect(out, expect_slides=1, expect_aspect="16:9",
+                                  expect_texts=["프레임 자식", "인스턴스 자식"])
+    check("frame·instance 자식이 PPTX에 남음", insp.ok,
+          "" if insp.ok else "; ".join(f"{c['name']}: {c['detail']}" for c in insp.failures()))
+
+    from pptx import Presentation
+    prs = Presentation(out)
+    slide = prs.slides[0]
+    texts = [sh.text_frame.text for sh in slide.shapes if sh.has_text_frame]
+    check("자식 텍스트 2개", sum(1 for t in texts if t in ("프레임 자식", "인스턴스 자식")) == 2, str(texts))
+    frame_text = [sh for sh in slide.shapes if sh.has_text_frame and sh.text_frame.text == "프레임 자식"]
+    if frame_text:
+        left = frame_text[0].left / 9525
+        top = frame_text[0].top / 9525
+        check("프레임 자식 위치(부모 오프셋 반영)", abs(left - 104) <= 1.5 and abs(top - 104) <= 1.5,
+              f"{left:.1f},{top:.1f}")
+    fills = []
+    for sh in slide.shapes:
+        try:
+            if sh.fill.type is not None and str(sh.fill.fore_color.rgb) in ("F2F0FF", "E9F8F2"):
+                fills.append(str(sh.fill.fore_color.rgb))
+        except Exception:  # noqa: BLE001
+            pass
+    check("프레임·인스턴스 배경 도형", set(fills) == {"F2F0FF", "E9F8F2"}, str(fills))
+
+
+# ─────────────────────────── runner ───────────────────────────
+
 def main() -> int:
     os.makedirs(OUT, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="xynxppt-mcp-")
@@ -488,6 +605,7 @@ def main() -> int:
         test_stdio(tmp)
         test_http(tmp)
         test_open_pptx(tmp)
+        test_container_export(tmp)
     finally:
         if os.environ.get("KEEP_MCP_TMP"):
             print("kept:", tmp)

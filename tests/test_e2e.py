@@ -34,8 +34,11 @@ def test(fn):
     return fn
 
 
-class Server(socketserver.TCPServer):
+class Server(socketserver.ThreadingTCPServer):
+    """Windows에서도 앱 셸을 동시에 여러 개 요청할 수 있게 스레드 서버를 쓴다."""
     allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 128
 
 
 def serve():
@@ -1519,7 +1522,7 @@ def powerpoint_local_bridge(page):
                 os.remove(os.path.join(open_dir, name))
             except OSError:
                 pass
-    env = dict(os.environ, XYNXPPT_NO_LAUNCH="1")
+    env = dict(os.environ, XYNXPPT_NO_LAUNCH="1", XYNX_BRIDGE_TOKEN="e2e-bridge-token")
     proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "local", "server.py"),
                              "--port", str(port), "--root", open_dir, "--open-dir", open_dir],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
@@ -1537,6 +1540,7 @@ def powerpoint_local_bridge(page):
         assert_true(up, "local bridge started")
 
         page.evaluate("p => FigDeck.localBridge.setBase(p)", f"http://127.0.0.1:{port}")
+        page.evaluate("t => FigDeck.localBridge.setToken(t)", "e2e-bridge-token")
         info = page.evaluate("FigDeck.localBridge.probe()")
         assert_eq(info.get("open_endpoint"), "/open-pptx", "health wiring")
         assert_eq(page.evaluate("FigDeck.localBridge.status().connected"), True, "bridge connected")
@@ -2610,6 +2614,190 @@ def pptx_merge_adds_slides_to_current_deck(page):
     assert_true(any(s.get("notes") for s in merged), "merged notes kept")
     assert_true("추가" in page.locator("#toast").inner_text(), page.locator("#toast").inner_text())
     assert_eq(page.errors, [], "console errors")
+
+
+# ─────────────────── P1·P2 저장 안정화 회귀 테스트 ───────────────────
+
+@test
+def read_error_never_overwrites_document(page):
+    """IndexedDB 읽기 오류는 '문서 없음'이 아니다 — 데모 덱으로 원본을 덮어쓰지 않는다."""
+    page.evaluate("async () => { FD.model.doc.title = 'Original deck'; await FD.store.saveDoc(FD.model.doc); }")
+    page.wait_for_timeout(200)
+    ctx = page.context
+
+    broken = ctx.new_page()          # 같은 컨텍스트 = 같은 IndexedDB
+    broken.add_init_script("""{ const old = IDBObjectStore.prototype.get;
+        IDBObjectStore.prototype.get = function (key) {
+          if (key === 'doc') throw new Error('temporary read failure');
+          return old.call(this, key);
+        }; }""")
+    broken.goto(page.url)
+    broken.wait_for_selector("body[data-ready='1']")
+    broken.wait_for_timeout(400)
+    status = broken.evaluate("FigDeck.saveStatus()")
+    assert_eq(status["loadState"], "error", "read failure is reported as an error")
+    assert_true(status["state"] in ("read-error",), f"save locked: {status['state']}")
+    assert_true(broken.locator("#read-error-modal").is_visible(), "recovery dialog shown")
+    assert_eq(broken.get_attribute("#saved-badge", "data-state"), "read-error", "badge shows read error")
+    # 편집해도 저장 슬롯을 건드리지 않는다
+    broken.evaluate("async () => { FD.model.doc.title = 'should not be saved'; await FD.model.saveNow(); }")
+    broken.wait_for_timeout(300)
+    assert_eq(broken.evaluate("FigDeck.saveStatus()")["state"], "read-error", "still locked")
+    broken.close()
+
+    again = ctx.new_page()
+    again.goto(page.url)
+    again.wait_for_selector("body[data-ready='1']")
+    again.wait_for_timeout(400)
+    assert_eq(again.evaluate("FigDeck.getDoc().title"), "Original deck", "original document untouched")
+    again.close()
+
+
+@test
+def multi_tab_conflict_keeps_both_edits(page):
+    """두 탭이 같은 덱을 고쳐도 먼저 저장한 쪽이 사라지지 않고, 내 편집은 충돌 사본으로 남는다."""
+    ctx = page.context
+    second = ctx.new_page()
+    second.goto(page.url)
+    second.wait_for_selector("body[data-ready='1']")
+    second.wait_for_timeout(300)
+
+    page.evaluate("async () => { FD.model.doc.title = 'Tab A title'; await FD.model.saveNow(); }")
+    page.wait_for_function("() => FigDeck.saveStatus().state === 'saved'", timeout=15000)
+    assert_eq(doc(second)["title"], "Product Deck", "tab B still holds its earlier copy")
+
+    second.evaluate("async () => { FD.model.current().notes = 'Tab B note'; FD.model.doc.title = 'Tab B title'; await FD.model.saveNow(); }")
+    second.wait_for_function("() => FigDeck.saveStatus().state === 'conflict'", timeout=15000)
+    status = second.evaluate("FigDeck.saveStatus()")
+    assert_eq(status["state"], "conflict", "conflict detected instead of silently overwriting")
+    assert_eq(second.get_attribute("#saved-badge", "data-state"), "conflict", "badge state")
+    assert_true(second.locator("#save-actions").is_visible(), "recovery actions offered")
+
+    snaps = second.evaluate("FigDeck.snapshots()")
+    conflicts = [s for s in snaps if s["kind"] == "conflict"]
+    assert_true(conflicts, f"conflict copy stored: {snaps}")
+    body = second.evaluate("async id => { const e = await FD.store.getSnapshot(id); return e.doc; }", conflicts[0]["id"])
+    assert_eq(body["slides"][0]["notes"], "Tab B note", "conflict copy keeps tab B note")
+    assert_eq(body["title"], "Tab B title", "conflict copy keeps tab B title")
+
+    # 먼저 저장한 탭 A의 편집은 저장 슬롯에 그대로 남아 있다
+    fresh = ctx.new_page()
+    fresh.goto(page.url)
+    fresh.wait_for_selector("body[data-ready='1']")
+    fresh.wait_for_timeout(300)
+    assert_eq(fresh.evaluate("FigDeck.getDoc().title"), "Tab A title", "tab A edit survived")
+    fresh.close()
+
+    # 충돌 사본을 새 사본으로 복원하면 B의 편집을 되살릴 수 있고, 그 전 상태도 복구 기록에 남는다
+    restored = second.evaluate("async id => { const d = await FigDeck.restoreSnapshot(id); return { title: d.title, notes: d.slides[0].notes }; }",
+                               conflicts[0]["id"])
+    assert_eq(restored["notes"], "Tab B note", "restored copy has tab B note")
+    before = [s for s in second.evaluate("FigDeck.snapshots()") if s["label"] == "복구 전 상태"]
+    assert_true(before, "state before restore snapshotted")
+    second.close()
+
+
+@test
+def save_failure_never_reports_saved(page):
+    """쓰기 실패 시에는 'saved' 이벤트도 배지도 나오지 않고, 원클릭 JSON 백업을 제공한다."""
+    page.evaluate("""() => { window.__ev = [];
+        FD.bus.on('saved', () => window.__ev.push('saved'));
+        FD.bus.on('save-error', () => window.__ev.push('save-error'));
+        FD.bus.on('save-status', (s) => window.__ev.push('state:' + s));
+        FD.store.set = () => Promise.reject(new Error('storage full')); }""")
+    result = page.evaluate("async () => { const r = await FD.model.autosave(); await new Promise(r => setTimeout(r, 250)); return { r: r, ev: window.__ev }; }")
+    assert_eq(result["r"]["status"], "error", "store reports the failure")
+    assert_true("saved" not in result["ev"], f"saved never emitted: {result['ev']}")
+    assert_true("state:error" in result["ev"], f"error state emitted: {result['ev']}")
+    assert_eq(page.get_attribute("#saved-badge", "data-state"), "error", "badge shows unsaved")
+    assert_true("미저장" in page.locator("#saved-badge").inner_text(), page.locator("#saved-badge").inner_text())
+    assert_true(page.locator("#save-actions").is_visible(), "recovery actions offered")
+    with page.expect_download(timeout=20000) as dl:
+        page.click("[data-testid=save-backup-json]")
+    path = os.path.join(OUT, "save-error-backup.json")
+    dl.value.save_as(path)
+    backup = json.load(open(path, encoding="utf-8"))
+    assert_true(backup.get("slides"), "one-click JSON backup carries the document")
+
+
+@test
+def recovery_snapshot_before_import(page):
+    """PPTX 열기·JSON 불러오기 직전에 복구 지점이 생기고, 새 사본으로 되살릴 수 있다."""
+    import make_external_pptx
+    path = os.path.join(OUT, "recovery-source.pptx")
+    make_external_pptx.build(path)
+    before = doc(page)
+    page.set_input_files("[data-testid=file-open-pptx]", path)
+    page.wait_for_function("() => FigDeck.getDoc().aspect === '4:3'", timeout=30000)
+    page.wait_for_timeout(400)
+    snaps = page.evaluate("FigDeck.snapshots()")
+    auto = [s for s in snaps if "PPTX 열기 전" in (s["label"] or "")]
+    assert_true(auto, f"snapshot before pptx open: {[s['label'] for s in snaps]}")
+    assert_eq(auto[0]["slideCount"], len(before["slides"]), "snapshot holds the previous deck")
+
+    restored = page.evaluate("async id => { const d = await FigDeck.restoreSnapshot(id); return { title: d.title, slides: d.slides.length }; }",
+                             auto[0]["id"])
+    assert_eq(restored["slides"], len(before["slides"]), "restored previous deck")
+    assert_true("복구본" in restored["title"], restored["title"])
+    status = page.evaluate("FigDeck.saveStatus()")
+    assert_true(status["docId"], "restored copy gets its own doc id")
+
+    # JSON 불러오기도 직전 상태를 남긴다
+    payload = json.dumps({"app": "figdeck", "title": "JSON deck", "slides": [
+        {"name": "한 장", "background": "#FFFFFF", "elements": [
+            {"type": "text", "x": 40, "y": 40, "w": 400, "h": 80, "text": "json"}]}]})
+    page.evaluate("t => FigDeck.loadJsonText(t)", payload)
+    page.wait_for_timeout(300)
+    labels = [s["label"] for s in page.evaluate("FigDeck.snapshots()")]
+    assert_true(any("JSON 불러오기 전" in (l or "") for l in labels), labels)
+
+
+@test
+def service_worker_keeps_foreign_caches(page):
+    """서비스 워커 activate 는 자기 앱 캐시만 지운다 — 같은 출처의 다른 앱 캐시는 보존."""
+    ctx = page.context
+    page.goto(f"http://127.0.0.1:{PORT}/icons/icon.svg")
+    page.evaluate("async () => { const c = await caches.open('unrelated-review-cache'); await c.put('/unrelated.txt', new Response('x')); }")
+    page.goto(f"http://127.0.0.1:{PORT}/index.html")
+    page.wait_for_selector("body[data-ready='1']")
+    page.evaluate("async () => { await navigator.serviceWorker.ready; }")
+    page.wait_for_timeout(800)
+    keys = page.evaluate("async () => await caches.keys()")
+    assert_true("unrelated-review-cache" in keys, f"foreign cache kept: {keys}")
+    assert_true(any(k.startswith("xynxppt-") for k in keys), f"own cache present: {keys}")
+    assert_true(not any(k == "xynxppt-v2.4.1" for k in keys), f"old shell cache removed: {keys}")
+
+
+@test
+def read_error_then_open_json_unlocks_saving(page):
+    """읽기 오류 상태라도 사용자가 JSON을 열면 새 문서로 저장이 다시 된다."""
+    page.evaluate("async () => { FD.model.doc.title = 'Before error'; await FD.store.saveDoc(FD.model.doc); }")
+    ctx = page.context
+    broken = ctx.new_page()
+    broken.add_init_script("""{ const old = IDBObjectStore.prototype.get;
+        IDBObjectStore.prototype.get = function (key) {
+          if (key === 'doc') throw new Error('temporary read failure');
+          return old.call(this, key);
+        }; }""")
+    broken.goto(page.url)
+    broken.wait_for_selector("body[data-ready='1']")
+    broken.wait_for_timeout(300)
+    assert_eq(broken.evaluate("FigDeck.saveStatus()")["loadState"], "error", "locked by the read error")
+
+    payload = json.dumps({"app": "figdeck", "title": "Opened while broken", "slides": [
+        {"name": "한 장", "background": "#FFFFFF", "elements": [
+            {"type": "text", "x": 40, "y": 40, "w": 400, "h": 80, "text": "json rescue"}]}]})
+    broken.evaluate("t => FigDeck.loadJsonText(t)", payload)
+    broken.wait_for_function("() => FigDeck.saveStatus().state === 'saved'", timeout=15000)
+    assert_eq(broken.evaluate("FigDeck.getDoc().title"), "Opened while broken", "json deck adopted")
+    broken.close()
+
+    again = ctx.new_page()
+    again.goto(page.url)
+    again.wait_for_selector("body[data-ready='1']")
+    again.wait_for_timeout(300)
+    assert_eq(again.evaluate("FigDeck.getDoc().title"), "Opened while broken", "saved after the read error cleared")
+    again.close()
 
 
 # ─────────────────────────── runner ───────────────────────────

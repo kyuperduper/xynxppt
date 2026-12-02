@@ -10,7 +10,12 @@
  * 띄우지 못합니다(설치형 앱 시작 경로·바로가기·파일 연결 실행이 모두 여기로 옵니다).
  * 그래서 셸 목록에서도 './index.html' 대신 './'(디렉터리 인덱스)만 캐시합니다.
  */
-const CACHE = 'xynxppt-v2.4.1';
+const CACHE = 'xynxppt-v2.5.0';
+/* 이 앱이 소유한 캐시 접두사 — 같은 출처의 다른 앱 캐시는 절대 건드리지 않는다 */
+const OWNED_CACHE_PREFIXES = ['xynxppt-', 'xynx-studio-shell-'];
+function isOwnedCache(name) {
+  return OWNED_CACHE_PREFIXES.some((p) => String(name).startsWith(p));
+}
 const shell = [
   './',
   './manifest.webmanifest',
@@ -46,7 +51,9 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+    caches.keys()
+      .then((keys) => keys.filter((k) => k !== CACHE && isOwnedCache(k)))
+      .then((stale) => Promise.all(stale.map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

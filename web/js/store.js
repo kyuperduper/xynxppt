@@ -1,4 +1,14 @@
-/* figdeck — persistence: IndexedDB (xynxppt-db) with a localStorage fallback + v1 migration */
+/* figdeck — persistence: IndexedDB (xynxppt-db) with a localStorage fallback + v1 migration
+ *
+ * 읽기 결과는 세 가지로 구분합니다: 'ok'(문서 있음) · 'not_found'(저장된 문서 없음) · 'error'(읽기 실패).
+ * 읽기 실패는 "문서가 없다"와 다르므로, 호출자(모델)가 기본 덱으로 덮어쓰지 않도록 반드시 구분해야 합니다.
+ *
+ * 문서는 {docId, rev}를 가집니다. 저장 직전에 저장 슬롯의 rev를 확인해서, 다른 탭이 먼저 저장해
+ * rev가 달라졌으면 덮어쓰지 않고 내 편집을 '충돌 사본'으로 복구 기록에 보존합니다.
+ *
+ * 복구 기록(스냅샷): kv 저장소에 'snap.<id>'로 문서 사본을, 'snap.index'에 목록(메타)을 둡니다.
+ * 최대 20개까지 보관하며 오래된 것부터 지웁니다.
+ */
 (function (FD) {
   'use strict';
 
@@ -6,6 +16,10 @@
   var DB_VERSION = 1;
   var STORE = 'kv';
   var LEGACY_KEY = 'figdeck.doc.v1';
+  var DOC_META = 'doc.meta';
+  var SNAP_PREFIX = 'snap.';
+  var SNAP_INDEX = 'snap.index';
+  var MAX_SNAPSHOTS = 20;
 
   function promisify(request) {
     return new Promise(function (resolve, reject) {
@@ -20,6 +34,8 @@
     migrated: false,
     ready: false,
     lastError: null,
+    docMeta: { docId: null, rev: 0 },   /* this tab's baseline: 마지막으로 읽거나 쓴 문서 버전 */
+    lastSave: null,                     /* {docId, rev, at} */
 
     open: function () {
       var self = this;
@@ -61,38 +77,81 @@
     migrate: function () {
       var self = this;
       if (this.mode !== 'idb') return Promise.resolve(false);
-      return this.get('doc').then(function (existing) {
-        if (existing) return false;
+      return this.read('doc').then(function (res) {
+        if (res.status !== 'not_found') return false;      /* 문서가 있거나 읽지 못했으면 건드리지 않는다 */
         var raw = null;
         try { raw = window.localStorage.getItem(LEGACY_KEY); } catch (e) { raw = null; }
         if (!raw) return false;
         var parsed = null;
         try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
         if (!parsed || !parsed.slides) return false;
-        return self.set('doc', parsed).then(function () {
-          return self.set('migratedFrom.localStorage.v1', new Date().toISOString());
-        }).then(function () {
-          try { window.localStorage.removeItem(LEGACY_KEY); } catch (e) { /* ignore */ }
-          self.migrated = true;
-          FD.bus && FD.bus.emit('store-migrated');
-          return true;
-        });
+        var docId = parsed.docId || FD.uid('doc_');
+        parsed.docId = docId;
+        parsed.rev = 0;
+        return self.set('doc', { kind: 'figdeck-doc', docId: docId, rev: 1, doc: parsed })
+          .then(function () { return self.set(DOC_META, { docId: docId, rev: 1, updatedAt: new Date().toISOString() }); })
+          .then(function () { return self.set('migratedFrom.localStorage.v1', new Date().toISOString()); })
+          .then(function () {
+            try { window.localStorage.removeItem(LEGACY_KEY); } catch (e) { /* ignore */ }
+            self.migrated = true;
+            FD.bus && FD.bus.emit('store-migrated');
+            return true;
+          });
       });
     },
 
-    get: function (key) {
-      if (this.mode !== 'idb' || !this.db) return this._localGet(key);
+    /* ───────────── primitive reads: ok / not_found / error ───────────── */
+    read: function (key) {
       var self = this;
+      if (this.mode !== 'idb' || !this.db) return this._localRead(key);
+      return new Promise(function (resolve) {
+        var tx, req;
+        try {
+          tx = self.db.transaction(STORE, 'readonly');
+          req = tx.objectStore(STORE).get(key);
+        } catch (e) {
+          self.lastError = String((e && e.message) || e);
+          return resolve({ status: 'error', value: null, error: self.lastError });
+        }
+        var settled = false;
+        function fail(err) {
+          if (settled) return;
+          settled = true;
+          self.lastError = String((err && err.message) || err || 'IndexedDB 읽기 실패');
+          resolve({ status: 'error', value: null, error: self.lastError });
+        }
+        tx.onabort = function () { fail(tx.error); };
+        tx.onerror = function () { fail(tx.error); };
+        req.onerror = function () { fail(req.error); };
+        req.onsuccess = function () {
+          if (settled) return;
+          settled = true;
+          if (req.result == null) return resolve({ status: 'not_found', value: null });
+          resolve({ status: 'ok', value: req.result });
+        };
+      });
+    },
+
+    _localRead: function (key) {
+      var raw;
       try {
-        var tx = this.db.transaction(STORE, 'readonly');
-        return promisify(tx.objectStore(STORE).get(key)).catch(function (e) {
-          self.lastError = String(e.message || e);
-          return null;
-        });
+        raw = window.localStorage.getItem('fd.' + key);
       } catch (e) {
-        this.lastError = String(e.message || e);
-        return Promise.resolve(null);
+        this.lastError = String((e && e.message) || e);
+        return Promise.resolve({ status: 'error', value: null, error: this.lastError });
       }
+      if (raw == null) return Promise.resolve({ status: 'not_found', value: null });
+      try {
+        return Promise.resolve({ status: 'ok', value: JSON.parse(raw) });
+      } catch (e) {
+        this.lastError = '저장된 값이 손상되었습니다: ' + ((e && e.message) || e);
+        return Promise.resolve({ status: 'error', value: null, error: this.lastError });
+      }
+    },
+
+    /* legacy read: 값 또는 null */
+    get: function (key) {
+      return this.read(key).then(function (res) { return res.status === 'ok' ? res.value : null; });
     },
 
     set: function (key, value) {
@@ -103,30 +162,34 @@
         tx.objectStore(STORE).put(value, key);
         return new Promise(function (resolve, reject) {
           tx.oncomplete = function () { resolve(true); };
-          tx.onerror = function () { self.lastError = String((tx.error && tx.error.message) || 'IndexedDB 쓰기 실패'); reject(tx.error); };
-          tx.onabort = function () { reject(tx.error); };
+          tx.onerror = function () {
+            self.lastError = String((tx.error && tx.error.message) || 'IndexedDB 쓰기 실패');
+            reject(tx.error || new Error(self.lastError));
+          };
+          tx.onabort = function () { reject(tx.error || new Error('IndexedDB 쓰기 중단')); };
         });
       } catch (e) {
-        this.lastError = String(e.message || e);
+        this.lastError = String((e && e.message) || e);
         return Promise.reject(e);
       }
     },
 
     del: function (key) {
-      if (this.mode !== 'idb' || !this.db) { try { window.localStorage.removeItem('fd.' + key); } catch (e) {} return Promise.resolve(true); }
+      if (this.mode !== 'idb' || !this.db) {
+        try { window.localStorage.removeItem('fd.' + key); } catch (e) { /* ignore */ }
+        return Promise.resolve(true);
+      }
+      var self = this;
       try {
         var tx = this.db.transaction(STORE, 'readwrite');
         tx.objectStore(STORE).delete(key);
-        return promisify(tx.objectStore(STORE).get('__noop__')).catch(function () { return true; }).then(function () { return true; });
-      } catch (e) { return Promise.resolve(false); }
+        return new Promise(function (resolve, reject) {
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = function () { reject(tx.error || new Error('IndexedDB 삭제 실패')); };
+        });
+      } catch (e) { return Promise.reject(e); }
     },
 
-    _localGet: function (key) {
-      try {
-        var raw = window.localStorage.getItem('fd.' + key);
-        return Promise.resolve(raw == null ? null : JSON.parse(raw));
-      } catch (e) { return Promise.resolve(null); }
-    },
     _localSet: function (key, value) {
       try {
         window.localStorage.setItem('fd.' + key, JSON.stringify(value));
@@ -137,15 +200,167 @@
       }
     },
 
-    /* ---------- document ---------- */
-    loadDoc: function () { return this.get('doc').then(function (d) { return d && d.slides ? d : null; }); },
-    saveDoc: function (doc) {
-      return this.set('doc', doc).catch(function (e) {
-        FD.toast('자동 저장 실패: ' + (e && e.message ? e.message : e), true);
+    /* ───────────── document ───────────── */
+    loadDoc: function () {
+      var self = this;
+      return this.read('doc').then(function (res) {
+        if (res.status === 'error') {
+          self.docMeta = { docId: null, rev: 0 };
+          return { status: 'error', error: res.error };
+        }
+        if (res.status === 'not_found') {
+          self.docMeta = { docId: null, rev: 0 };
+          return { status: 'not_found' };
+        }
+        var value = res.value;
+        var doc = null, docId = null, rev = 0;
+        if (value && value.kind === 'figdeck-doc' && value.doc && Array.isArray(value.doc.slides)) {
+          doc = value.doc;
+          docId = value.docId || value.doc.docId || null;
+          rev = Number(value.rev) || 0;
+        } else if (value && Array.isArray(value.slides)) {
+          doc = value;                       /* envelope 이전에 저장된 문서 */
+          docId = value.docId || null;
+          rev = Number(value.rev) || 0;
+        }
+        if (!doc) {
+          self.docMeta = { docId: null, rev: 0 };
+          return { status: 'not_found' };
+        }
+        docId = docId || FD.uid('doc_');
+        doc.docId = docId;
+        doc.rev = rev;
+        self.docMeta = { docId: docId, rev: rev };
+        return { status: 'ok', doc: doc, docId: docId, rev: rev };
       });
     },
 
-    /* ---------- settings (Google client id, tokens, panel state) ---------- */
+    /* 저장: 성공 {status:'saved'} · 충돌 {status:'conflict'} · 실패 {status:'error'} (거부 아님) */
+    saveDoc: function (doc, opts) {
+      var self = this;
+      opts = opts || {};
+      if (!doc) return Promise.resolve({ status: 'error', error: '저장할 문서가 없습니다' });
+      var docId = doc.docId || (doc.docId = FD.uid('doc_'));
+      var base = this.docMeta || { docId: null, rev: 0 };
+      var force = !!opts.force;
+
+      return this.read(DOC_META).then(function (metaRes) {
+        if (metaRes.status === 'error' && !force) {
+          /* 저장 전 확인도 못 했으면 덮어쓰지 않는다 — 이 경우가 원본 손실로 이어졌다 */
+          return { status: 'error', error: '저장 전 확인에 실패해 덮어쓰지 않았습니다: ' + metaRes.error };
+        }
+        var meta = metaRes.status === 'ok' ? metaRes.value : null;
+        var storedRev = meta && typeof meta.rev === 'number' ? meta.rev : 0;
+        var storedId = (meta && meta.docId) || null;
+        var sameBase = !!base.docId && base.docId === docId;
+        /* 같은 문서를 다른 탭이 먼저 저장했을 때만 충돌로 본다 (다른 문서를 연 탭은 각자 저장) */
+        var changedByOther = !!meta && storedId === docId && storedRev !== (base.rev || 0);
+
+        if (!force && sameBase && changedByOther) {
+          return self.addSnapshot(doc, {
+            kind: 'conflict',
+            label: '다른 탭의 편집과 충돌한 내 사본',
+            reason: '저장 슬롯이 rev ' + storedRev + ' 로 바뀌어 있었습니다'
+          }).then(function (snap) {
+            return { status: 'conflict', rev: storedRev, copy: snap };
+          }, function () {
+            return { status: 'conflict', rev: storedRev, copy: null };
+          });
+        }
+
+        var rev = (storedId === docId ? Math.max(storedRev, base.rev || 0) : 0) + 1;
+        doc.rev = rev;
+        var at = new Date().toISOString();
+        return Promise.all([
+          self.set('doc', { kind: 'figdeck-doc', docId: docId, rev: rev, updatedAt: at, doc: doc }),
+          self.set(DOC_META, { docId: docId, rev: rev, updatedAt: at })
+        ]).then(function () {
+          self.docMeta = { docId: docId, rev: rev };
+          self.lastSave = { docId: docId, rev: rev, at: at };
+          return { status: 'saved', docId: docId, rev: rev };
+        }, function (err) {
+          return { status: 'error', error: String((err && err.message) || err || '저장 실패') };
+        });
+      }, function (err) {
+        return { status: 'error', error: String((err && err.message) || err || '저장 실패') };
+      });
+    },
+
+    /* 이 탭의 문서를 새 docId로 떼어내 저장 (충돌 후 '내 편집을 새 덱으로 저장') */
+    detachDoc: function (doc) {
+      if (!doc) return Promise.resolve({ status: 'error' });
+      doc.docId = FD.uid('doc_');
+      doc.rev = 0;
+      this.docMeta = { docId: null, rev: 0 };
+      return this.saveDoc(doc, { force: true });
+    },
+
+    /* ───────────── recovery snapshots ───────────── */
+    listSnapshots: function () {
+      return this.read(SNAP_INDEX).then(function (res) {
+        if (res.status !== 'ok' || !Array.isArray(res.value)) return [];
+        return res.value.slice().sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
+      });
+    },
+
+    listConflicts: function () {
+      return this.listSnapshots().then(function (list) {
+        return list.filter(function (s) { return s.kind === 'conflict'; });
+      });
+    },
+
+    addSnapshot: function (doc, opts) {
+      var self = this;
+      opts = opts || {};
+      if (!doc || !Array.isArray(doc.slides)) return Promise.reject(new Error('스냅샷으로 저장할 문서가 없습니다'));
+      var meta = {
+        id: FD.uid('snap_'),
+        at: new Date().toISOString(),
+        kind: opts.kind || 'auto',
+        label: opts.label || '자동 복구 지점',
+        reason: opts.reason || '',
+        title: doc.title || 'Untitled deck',
+        slideCount: doc.slides.length,
+        docId: doc.docId || null,
+        rev: typeof doc.rev === 'number' ? doc.rev : 0
+      };
+      var copy = JSON.parse(JSON.stringify(doc));
+      copy.docId = doc.docId || null;
+      copy.rev = meta.rev;
+      var index = null;
+      return this.set(SNAP_PREFIX + meta.id, { meta: meta, doc: copy })
+        .then(function () { return self.listSnapshots(); })
+        .then(function (list) {
+          index = [meta].concat(list.filter(function (s) { return s.id !== meta.id; }));
+          var dropped = index.slice(MAX_SNAPSHOTS);
+          index = index.slice(0, MAX_SNAPSHOTS);
+          return Promise.all(dropped.map(function (s) {
+            return self.del(SNAP_PREFIX + s.id).catch(function () { return false; });
+          }));
+        })
+        .then(function () { return self.set(SNAP_INDEX, index); })
+        .then(function () { return meta; });
+    },
+
+    getSnapshot: function (id) {
+      if (!id) return Promise.resolve(null);
+      return this.read(SNAP_PREFIX + id).then(function (res) {
+        if (res.status !== 'ok' || !res.value) return null;
+        return res.value;
+      });
+    },
+
+    deleteSnapshot: function (id) {
+      var self = this;
+      if (!id) return Promise.resolve(false);
+      return this.del(SNAP_PREFIX + id).then(function () {
+        return self.listSnapshots();
+      }).then(function (list) {
+        return self.set(SNAP_INDEX, list.filter(function (s) { return s.id !== id; }));
+      }).then(function () { return true; });
+    },
+
+    /* ───────────── settings (Google client id, tokens, panel state) ───────────── */
     getSetting: function (key, dflt) {
       return this.get('setting.' + key).then(function (v) { return v == null ? dflt : v; });
     },
@@ -156,7 +371,10 @@
         mode: this.mode,
         db: this.mode === 'idb' ? DB_NAME : null,
         migrated: this.migrated,
-        error: this.lastError
+        error: this.lastError,
+        docId: this.docMeta ? this.docMeta.docId : null,
+        rev: this.docMeta ? this.docMeta.rev : 0,
+        lastSave: this.lastSave
       };
     }
   };

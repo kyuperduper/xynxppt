@@ -491,10 +491,15 @@
       return new Blob([JSON.stringify(FD.model.doc, null, 2)], { type: 'application/json' });
     },
 
-    loadJsonText: function (text) {
+    loadJsonText: function (text, opts) {
       var data = JSON.parse(text);
       if (!data || !Array.isArray(data.slides) || !data.slides.length) throw new Error('슬라이드가 없는 파일입니다');
       if (data.app && data.app !== 'figdeck') throw new Error('figdeck 문서가 아닙니다');
+      /* 불러오기 직전 상태를 복구 기록에 남긴다 (다음 방문에서도 돌아올 수 있게) */
+      if (!(opts && opts.noSnapshot)) {
+        FD.model.snapshotBefore('JSON 불러오기 전' + (opts && opts.name ? ' · ' + opts.name : ''), '문서를 교체하기 직전');
+      }
+      FD.model.clearReadError();
       FD.model.tx(function () {
         FD.model.doc = FD.model.normalize(data);
       });
@@ -510,7 +515,7 @@
       return new Promise(function (resolve, reject) {
         var r = new FileReader();
         r.onload = function () {
-          try { resolve(self.loadJsonText(String(r.result))); }
+          try { resolve(self.loadJsonText(String(r.result), { name: file && file.name })); }
           catch (e) { reject(e); }
         };
         r.onerror = function () { reject(new Error('파일을 읽을 수 없습니다')); };

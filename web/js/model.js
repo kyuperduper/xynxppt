@@ -344,21 +344,72 @@
     redoStack: [],
     pending: null,
 
+    /* 저장 상태: 'saved' | 'pending' | 'saving' | 'error' | 'conflict' | 'read-error' */
+    saveState: 'saved',
+    saveDetail: null,
+    loadState: 'idle',          /* 'ok' | 'not_found' | 'error' */
+    loadError: '',
+
     init: function () {
       var self = this;
-      return FD.store.loadDoc().then(function (loaded) {
-        if (loaded && loaded.slides && loaded.slides.length) {
-          self.doc = self.normalize(loaded);
-        } else {
+      return FD.store.loadDoc().then(function (res) {
+        self.loadState = res.status;
+        self.loadError = res.error || '';
+        if (res.status === 'ok') {
+          self.doc = self.normalize(res.doc);
+          self.doc.docId = res.docId || self.doc.docId;
+          self.doc.rev = res.rev || 0;
+          self.saveState = 'saved';
+        } else if (res.status === 'not_found') {
           self.doc = FD.seedDoc();
+          self.doc.docId = FD.uid('doc_');
+          self.doc.rev = 0;
+          self.saveState = 'saved';
+        } else {
+          /* 읽기 실패 — 데모 덱으로 덮어쓰지 않는다. 편집은 잠그고 복구 UI를 띄운다. */
+          self.doc = FD.createDoc();
+          self.doc.title = '읽기 오류 — 복구가 필요합니다';
+          self.doc.docId = FD.uid('doc_');
+          self.doc.rev = 0;
+          self.saveState = 'read-error';
+          self.saveDetail = { error: self.loadError };
         }
         FD.state.currentSlideId = self.doc.slides[0].id;
-        self.saveNow();
+        if (res.status === 'not_found') self.saveNow();   /* 첫 실행 — 빈 슬롯에 새 덱을 만든다 */
         return self.doc;
       });
     },
 
+    /* 저장된 문서를 다시 읽는다 (읽기 오류 화면의 재시도) */
+    reloadFromStore: function () {
+      var self = this;
+      return FD.store.loadDoc().then(function (res) {
+        if (res.status !== 'ok') {
+          self.loadState = res.status;
+          self.loadError = res.error || '';
+          if (res.status === 'error') self.setSaveState('read-error', { error: self.loadError });
+          return { status: res.status, error: self.loadError };
+        }
+        self.loadState = 'ok';
+        self.loadError = '';
+        self.doc = self.normalize(res.doc);
+        self.doc.docId = res.docId || self.doc.docId;
+        self.doc.rev = res.rev || 0;
+        self.undoStack = [];
+        self.redoStack = [];
+        FD.state.currentSlideId = self.doc.slides[0].id;
+        FD.state.selection = [];
+        FD.state.slideSelection = [];
+        self.setSaveState('saved');
+        FD.bus && FD.bus.emit('doc');
+        FD.bus && FD.bus.emit('slide');
+        return { status: 'ok', doc: self.doc };
+      });
+    },
+
     normalize: function (doc) {
+      doc.docId = doc.docId || null;
+      doc.rev = typeof doc.rev === 'number' ? doc.rev : 0;
       doc.slideW = doc.slideW || 1280;
       doc.slideH = doc.slideH || 720;
       doc.aspect = doc.aspect || '16:9';
@@ -424,6 +475,7 @@
         this.undoStack.push(this.pending);
         if (this.undoStack.length > 80) this.undoStack.shift();
         this.redoStack.length = 0;
+        this.setSaveState('pending');
         this.save();
         FD.bus && FD.bus.emit('history');
       }
@@ -462,25 +514,161 @@
       });
       FD.state.slideSelection = FD.state.slideSelection.filter(function (id) { return !!this.slide(id); }, this);
       FD.state.cellSel = null;
+      this.setSaveState('pending');
       this.save();
       FD.bus && FD.bus.emit('doc');
     },
 
     /* ---------- persistence ---------- */
     save: FD.debounce ? null : function () {},
-    autosave: function () {
+
+    setSaveState: function (state, detail) {
+      this.saveState = state;
+      this.saveDetail = detail || null;
+      FD.bus && FD.bus.emit('save-status', state, detail || null);
+    },
+
+    /* 실제 쓰기가 끝나기 전에는 절대 'saved'를 내지 않는다 */
+    persist: function (opts) {
+      var self = this;
       var doc = this.doc;
-      if (!doc) return;
-      FD.store.saveDoc(doc).then(function () {
-        FD.bus && FD.bus.emit('saved');
-      }, function () {
-        FD.bus && FD.bus.emit('save-error');
+      if (!doc) return Promise.resolve({ status: 'noop' });
+      if (this.loadState === 'error' || this.saveState === 'read-error') {
+        this.setSaveState('read-error', { error: this.loadError });
+        return Promise.resolve({ status: 'blocked', reason: 'read-error' });
+      }
+      if (this.saveState === 'conflict' && !(opts && opts.force)) {
+        /* 충돌을 사용자가 정리할 때까지 저장 슬롯은 그대로 둔다 (사본만 늘어나는 것을 막음) */
+        return Promise.resolve({ status: 'blocked', reason: 'conflict' });
+      }
+      if (this._inflight) {
+        this._queued = true;
+        return this._inflight;
+      }
+      this.setSaveState('saving');
+      var job = FD.store.saveDoc(doc, opts || {}).then(function (res) {
+        if (res && res.status === 'saved') {
+          doc.rev = res.rev;
+          self.setSaveState('saved', res);
+          FD.bus && FD.bus.emit('saved', res);
+        } else if (res && res.status === 'conflict') {
+          self.setSaveState('conflict', res);
+          FD.bus && FD.bus.emit('save-conflict', res);
+        } else {
+          self.setSaveState('error', res || {});
+          FD.bus && FD.bus.emit('save-error', res || {});
+        }
+        return res;
+      }, function (err) {
+        var res = { status: 'error', error: String((err && err.message) || err) };
+        self.setSaveState('error', res);
+        FD.bus && FD.bus.emit('save-error', res);
+        return res;
+      }).then(function (res) {
+        self._inflight = null;
+        if (self._queued) {
+          self._queued = false;
+          if (res && res.status === 'conflict') return res;   /* 충돌 후 자동 재시도 금지 */
+          return self.persist();
+        }
+        return res;
+      });
+      this._inflight = job;
+      return job;
+    },
+
+    autosave: function () { return this.persist(); },
+    saveNow: function () { return this.persist(); },
+
+    /* 읽기 오류 상태에서 사용자가 명시적으로 고른 '새 덱 시작' — 저장 슬롯을 덮어쓴다(경고 후에만) */
+    startNewDeck: function () {
+      var self = this;
+      this.doc = FD.seedDoc();
+      this.doc.docId = FD.uid('doc_');
+      this.doc.rev = 0;
+      this.loadState = 'ok';
+      this.loadError = '';
+      this.undoStack = [];
+      this.redoStack = [];
+      FD.state.currentSlideId = this.doc.slides[0].id;
+      FD.state.selection = [];
+      FD.state.slideSelection = [];
+      this.setSaveState('pending');
+      FD.bus && FD.bus.emit('doc');
+      FD.bus && FD.bus.emit('slide');
+      return this.persist({ force: true });
+    },
+
+    /* 읽기 오류 상태에서 사용자가 새 문서를 열었을 때 잠금을 푼다 */
+    clearReadError: function () {
+      if (this.loadState !== 'error' && this.saveState !== 'read-error') return;
+      this.loadState = 'ok';
+      this.loadError = '';
+      this.setSaveState('pending');
+    },
+
+    /* 충돌한 내 편집을 새 문서로 떼어내 저장 */
+    detachToNewDoc: function () {
+      var self = this;
+      var doc = this.doc;
+      if (!doc) return Promise.resolve({ status: 'error' });
+      this.setSaveState('saving');
+      return FD.store.detachDoc(doc).then(function (res) {
+        if (res && res.status === 'saved') {
+          doc.rev = res.rev;
+          self.setSaveState('saved', res);
+          FD.bus && FD.bus.emit('saved', res);
+        } else {
+          self.setSaveState('error', res || {});
+          FD.bus && FD.bus.emit('save-error', res || {});
+        }
+        return res;
       });
     },
-    saveNow: function () {
+
+    /* ---------- recovery snapshots ---------- */
+    snapshot: function (opts) {
       var doc = this.doc;
-      if (!doc) return;
-      FD.store.saveDoc(doc);
+      if (!doc || this.loadState === 'error') return Promise.resolve(null);
+      return FD.store.addSnapshot(doc, opts || {}).catch(function () { return null; });
+    },
+
+    /* 가져오기·불러오기 직전에 자동 복구 지점을 남긴다 (기다리지 않고 진행하되, 실패는 삼킨다) */
+    snapshotBefore: function (label, reason) {
+      return this.snapshot({ kind: 'auto', label: label, reason: reason || '' });
+    },
+
+    listSnapshots: function () { return FD.store.listSnapshots(); },
+    getSnapshot: function (id) { return FD.store.getSnapshot(id); },
+    deleteSnapshot: function (id) { return FD.store.deleteSnapshot(id); },
+
+    /* 복구 기록의 문서를 새 사본으로 연다 — 지금 편집 중인 내용도 먼저 복구 기록에 남긴다 */
+    restoreSnapshot: function (id, meta) {
+      var self = this;
+      return FD.store.getSnapshot(id).then(function (entry) {
+        if (!entry || !entry.doc || !Array.isArray(entry.doc.slides)) throw new Error('복구 사본을 찾을 수 없습니다');
+        var before = self.doc && self.loadState !== 'error'
+          ? self.snapshot({ kind: 'auto', label: '복구 전 상태', reason: '복구 사본을 열기 직전' })
+          : Promise.resolve(null);
+        return before.then(function () {
+          var doc = self.normalize(entry.doc);
+          doc.docId = FD.uid('doc_');            /* 새 사본 — 다른 탭과 충돌하지 않는다 */
+          doc.rev = 0;
+          doc.title = (doc.title || 'Untitled deck') + ' (복구본)';
+          self.doc = doc;
+          self.loadState = 'ok';
+          self.undoStack = [];
+          self.redoStack = [];
+          FD.state.currentSlideId = doc.slides[0].id;
+          FD.state.selection = [];
+          FD.state.slideSelection = [];
+          FD.state.cellSel = null;
+          self.setSaveState('pending');
+          FD.bus && FD.bus.emit('doc');
+          FD.bus && FD.bus.emit('slide');
+          return self.saveNow().then(function () { return doc; });
+        });
+      });
     },
 
     /* ---------- lookups ---------- */

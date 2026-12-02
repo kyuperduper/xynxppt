@@ -7,6 +7,7 @@
 
   var lb = {
     base: DEFAULT_BASE,
+    token: '',            /* 브리지 연결 토큰 — 서버 콘솔에 출력되는 값 (X-Xynx-Token) */
     status: null,          /* 마지막 /health 응답 — null이면 아직 모름 */
     busy: false,
     lastResult: null,      /* 마지막 /open-pptx 응답 {ok, path, filename, bytes, launch} */
@@ -17,6 +18,9 @@
       var self = this;
       return FD.store.getSetting('local.base', DEFAULT_BASE).then(function (v) {
         self.base = String(v || DEFAULT_BASE).replace(/\/+$/, '');
+        return FD.store.getSetting('local.token', '');
+      }).then(function (t) {
+        self.token = String(t || '');
         return self;
       });
     },
@@ -29,6 +33,21 @@
         self.render();
         return self.base;
       });
+    },
+
+    setToken: function (token) {
+      var self = this;
+      this.token = String(token || '').trim();
+      return FD.store.setSetting('local.token', this.token).then(function () {
+        self.render();
+        return self.token;
+      });
+    },
+
+    headers: function (extra) {
+      var h = Object.assign({}, extra || {});
+      if (this.token) h['X-Xynx-Token'] = this.token;
+      return h;
     },
 
     /* ───────── REST ───────── */
@@ -72,12 +91,18 @@
         .then(function (pack) {
           return fetch(self.base + '/open-pptx', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: self.headers({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ name: name, data: pack.b64, size: pack.blob.size })
           });
         })
         .then(function (res) {
           return res.json().catch(function () { return {}; }).then(function (body) {
+            if (res.status === 401) {
+              throw new Error('브리지 연결 토큰이 필요합니다 — 서버 콘솔의 token 값을 입력하세요');
+            }
+            if (res.status === 403) {
+              throw new Error('이 사이트는 브리지에서 허용되지 않은 출처입니다');
+            }
             if (!res.ok || !body || body.ok === false) {
               throw new Error((body && body.error) || ('브리지 오류 ' + res.status));
             }
@@ -142,6 +167,8 @@
       if (cmd && this.status && this.status.open_dir) {
         cmd.textContent = 'python3 local/server.py   # 저장 위치: ' + this.status.open_dir;
       }
+      var token = document.getElementById('local-token');
+      if (token && document.activeElement !== token) token.value = this.token || '';
     },
 
     init: function () {
@@ -150,6 +177,18 @@
       if (close) close.addEventListener('click', function () { self.closeHelp(); });
       var modal = document.getElementById('local-modal');
       if (modal) modal.addEventListener('click', function (e) { if (e.target === modal) self.closeHelp(); });
+      var token = document.getElementById('local-token');
+      if (token) {
+        token.addEventListener('change', function () {
+          self.setToken(token.value).then(function () {
+            FD.toast(self.token ? '연결 토큰을 저장했어요' : '연결 토큰을 비쓌어요');
+          });
+        });
+        token.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') { e.preventDefault(); token.blur(); }
+          e.stopPropagation();
+        });
+      }
       var retry = document.getElementById('local-retry');
       if (retry) retry.addEventListener('click', function () {
         self.probe().then(function (info) {
