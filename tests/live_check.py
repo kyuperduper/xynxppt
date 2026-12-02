@@ -63,12 +63,22 @@ with sync_playwright() as p:
     print("import text  :", live_doc["headline"][:40].replace("\n", " / "))
     print("import ok    :", live_doc["slides"] == 3 and live_doc["aspect"] == "16:9"
           and "커버 슬라이드" in live_doc["notes"][0])
+    print("passthrough  :", page.evaluate("FigDeck.passthrough ? FigDeck.passthrough.counts() : null"))
 
     with page.expect_download(timeout=90000) as dl:
         page.click("[data-testid=btn-export]")
     pth = os.path.join(OUT, "live-export.pptx")
     dl.value.save_as(pth)
     print("pptx         :", dl.value.suggested_filename, os.path.getsize(pth), "bytes")
+
+    # 2.7 원본 패스스루 — 방금 불러온 원본 슬라이드가 바이트 그대로 나갔는가
+    import zipfile
+    za, zs = zipfile.ZipFile(pth), zipfile.ZipFile(local_sample)
+    src_slides = sorted(n for n in zs.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml"))
+    dst_slides = sorted(n for n in za.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml"))
+    same = len(src_slides) == len(dst_slides) == 3 and all(za.read(b) == zs.read(a) for a, b in zip(src_slides, dst_slides))
+    print("passthrough  :", "%d/%d slides byte-identical" % (sum(1 for a, b in zip(src_slides, dst_slides) if za.read(b) == zs.read(a)), len(src_slides)))
+    print("passthrough ok:", same)
 
     with page.expect_download(timeout=90000) as dl2:
         page.click("[data-testid=btn-export-menu]")
@@ -98,7 +108,8 @@ with sync_playwright() as p:
     page.wait_for_timeout(900)
 
     version = page.evaluate("window.FigDeck ? FigDeck.version : null")
-    check("라이브 버전 2.6.0", version == "2.6.0", version)
+    check("라이브 버전 2.7.0", version == "2.7.0", version)
+    check("passthrough 모듈 로드", page.evaluate("typeof FD.passthrough === 'object'"))
     check("contextmenu.js 로드", page.evaluate("typeof FD.contextMenu === 'object'"))
     check("components/actions 로드", page.evaluate("typeof FD.components === 'object' && typeof FD.actions === 'object'"))
     check("프레임 도구 버튼", page.locator("[data-testid=tool-frame]").count() == 1)
@@ -185,7 +196,7 @@ with sync_playwright() as p:
     fh = (manifest.get("file_handlers") or [{}])[0]
     check("manifest file_handlers (.pptx/.figdeck.json)",
           ".pptx" in json.dumps(fh) and "figdeck.json" in json.dumps(fh), str(fh)[:120])
-    check("FigDeck 2.6.0", page.evaluate("FigDeck.version") == "2.6.0", page.evaluate("FigDeck.version"))
+    check("FigDeck 2.7.0", page.evaluate("FigDeck.version") == "2.7.0", page.evaluate("FigDeck.version"))
     check("찾기·자료함·보고서 모듈 로드",
           page.evaluate("typeof FD.findReplace === 'object' && typeof FD.library === 'object' && typeof FD.report === 'object'"))
     page.keyboard.press("Control+h")
