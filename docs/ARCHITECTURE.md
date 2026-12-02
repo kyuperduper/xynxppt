@@ -239,7 +239,49 @@ FD.bus   = 미니 이벤트 버스
   `tests/test_slide_bridge.py`(라우트·토큰/출처 가드·저장 감지·정리·세션 상한)와
   `tests/test_slide_io.py`(1장 추출 → 교체 → 전체 덱 원본 XML 보존 → Ctrl+Z → 우클릭 메뉴 → 브리지 자동 반영)가 2.8 동작을 고정합니다.
 
-## 12. 테스트 전략
+## 12. 데스크톱 앱 (`desktop/`)
+
+웹 앱을 고치지 않고 그대로 창에 담되, Python 브리지가 하던 일을 Electron 메인 프로세스가 대신합니다.
+
+```
+desktop/
+  ├─ main.js         창·메뉴·파일 연결(argv · open-file · second-instance) · IPC · 내장 브리지 기동 · --selftest
+  ├─ preload.js      contextIsolation/sandbox 유지 — bridgeBase·bridgeToken, onOpenFile/onCommand/onLibraryChanged, 폴더 선택 IPC
+  ├─ bridge-core.js  내장 HTTP 브리지 (Electron 비의존 — Node 테스트가 이 파일을 그대로 띄운다)
+  ├─ library-index.js .pptx OOXML 색인 (JSZip — 제목·본문·표/차트 유무·노트·슬라이드 크기)
+  ├─ web-vendor.js   web/ 위치 해석 (저장소 ../web ↔ 패키징된 asar 안 web/)
+  ├─ settings.js     userData/settings.json (자료함 폴더 · 최근 폴더 · 창 크기)
+  ├─ scripts/sync-web.js  web/ → desktop/web 복사 (electron-builder 는 앱 폴더 밖 파일을 담지 못한다)
+  └─ test/           node --test (브리지·색인) + smoke-main.js (실제 Electron 창)
+```
+
+**같은 출처 설계.** 브리지가 `web/` 정적 파일과 API를 한 포트(`127.0.0.1:<랜덤>`)에서 함께 서빙하고, 창은
+`http://127.0.0.1:<port>/index.html`을 엽니다. 그래서 CORS 문제가 없고, 페이지는 preload가 준
+`window.xynxDesktop.bridgeBase`만으로 `js/local.js`의 기본 주소를 바꿔 내장 브리지를 자동 사용합니다(토큰 입력 없음).
+
+**보안.** `127.0.0.1`에만 바인딩, Host 헤더 화이트리스트(DNS 리바인딩 방지), `/health`·정적 파일을 뺀 모든 API에
+실행마다 새로 만든 토큰(`X-Xynx-Token` — preload가 자동 주입) 요구, 브라우저 `Origin`이 있으면 이 서버 출처만 허용,
+정적·자료함 경로는 루트 밖으로 나가면 403/400. 창은 `contextIsolation:true, nodeIntegration:false, sandbox:true`이고
+preload는 contextBridge로 필요한 함수만 넘깁니다. 외부 링크는 기본 브라우저로 보내고, 권한 요청은 클립보드 외에는 거부합니다.
+
+**라우트.** `local/server.py`와 같은 계약입니다 — `/open-pptx`, `/edit-slide`(+`/status`·`/file`·DELETE), `/library/scan`,
+`/library/search`, `/health`. 한 가지 다른 점은 `/library/slide`: Python 브리지는 슬라이드를 문서 JSON으로 만들어 주지만,
+데스크톱은 **원본 .pptx 바이트를 base64로 돌려주고**(`raw:true`) 웹의 `importer`가 그 자리에서 슬라이드 JSON으로 읽습니다.
+웹의 OOXML 해석기를 두 번 구현하지 않기 위한 선택이며, 그래서 두 모드의 삽입 결과가 같습니다.
+데스크톱 색인은 JSZip으로 제목·본문 텍스트·표/차트 유무·노트만 뽑습니다(원본 본문은 색인에 담지 않음).
+
+**저장 감지.** `POST /edit-slide`가 임시 폴더에 1장 덱을 쓰고 `fs.watch`로 폴더를 지켜본 뒤, `status`는 0.22초 간격 두 번
+stat + SHA-256 비교로 `writing`/`changed`를 판정합니다. `/file`은 zip EOCD 시그니처까지 확인해 반쯤 쓰인 파일을 409로
+거절합니다. 웹은 기존 폴링 코드 그대로 `replaceSlideFromPptx`로 슬라이드를 교체합니다.
+
+**파일 연결.** `app.on('open-file')`(macOS), `second-instance`(Windows/Linux argv), 메뉴 “열기…”가 모두
+`xynx:open-file` IPC로 `{name, data|text}`를 보내고, `js/desktop.js`가 `FigDeck.openFileBuffer()`로 기존 불러오기 경로를 탑니다.
+
+**패키징.** `npm run sync-web` 후 electron-builder(`mac: dmg+zip x64/arm64`, `win: nsis+portable x64`, `linux: AppImage`).
+`.github/workflows/desktop-build.yml`이 태그(`v*`)·수동 실행에서 두 OS를 빌드해 아티팩트와 릴리스에 올리고,
+macOS 러너에서는 `npx electron test/smoke-main.js`로 실제 창 스모크까지 돌립니다.
+
+## 13. 테스트 전략
 
 - `tests/test_e2e.py` — 실제 크로미움에서 UI를 조작하고 DOM과 `window.FigDeck` 모델을 함께 검증. **84 케이스**.
   기존 27(포커스/그리드·이동·인스펙터·Undo·스냅·발표·JSON·자동저장·다운로드) +
@@ -254,9 +296,12 @@ FD.bus   = 미니 이벤트 버스
   표/차트/그룹/노트/그라데이션/글머리/자간/섀도를 개별 검증.
 - `tests/verify_pptx.py` — 범용 구조 검사기(`--tables --charts --groups --gradients --notes`).
 - `tests/run_all.sh` — 이 환경의 브라우저 경로를 잡고 전체 스위트 실행.
+- `desktop/test/` — `node --test`로 내장 브리지 라우트(토큰·출처·Host·경로 탈출·세션 상한·저장 감지)와 자료함 색인을 검증하고,
+  `smoke-main.js`는 실제 Electron 창에서 `window.xynxDesktop` → 내장 브리지 연결 → 자료함 스캔 → 바로 열기 →
+  한 장 왕복 → OS 파일 열기까지 한 번에 확인합니다(헤드리스 Linux는 `--headless --ozone-platform=headless`).
 - 자동화를 위해 `window.FigDeck`(`getDoc`, `storeInfo`, `group/ungroup`, `gdrive.*`, `localBridge.*`, `launch.*` 등)을 노출합니다.
 
-## 13. 성능·한계
+## 14. 성능·한계
 
 - 렌더는 전체 재구성이지만 슬라이드 수십 장 규모에서 충분합니다(드래그 중 재구성 없음).
 - 텍스트는 브라우저 폰트로 렌더되고 PPTX에는 폰트 이름만 기록됩니다 → 대상 PC에 폰트가 없으면 대체됩니다.

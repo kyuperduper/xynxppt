@@ -2,7 +2,12 @@
 (function (FD) {
   'use strict';
 
-  var DEFAULT_BASE = 'http://127.0.0.1:4790';
+  /* Electron 데스크톱 셸이 preload 로 넘겨 준 내장 브리지 — 별도 토큰 입력·Python 실행 없이 자동 연결 */
+  var DESKTOP = (typeof window !== 'undefined' && window.xynxDesktop && window.xynxDesktop.bridgeBase)
+    ? window.xynxDesktop : null;
+  var DEFAULT_BASE = DESKTOP
+    ? String(DESKTOP.bridgeBase).replace(/\/+$/, '')
+    : 'http://127.0.0.1:4790';
   var PROBE_TIMEOUT = 1500;
 
   var lb = {
@@ -19,6 +24,12 @@
     /* ───────── settings ───────── */
     load: function () {
       var self = this;
+      if (DESKTOP) {
+        /* 앱 창은 언제나 내장 브리지를 쓴다 — 저장된 주소·토큰이 있어도 덮어쓴다 */
+        this.base = DEFAULT_BASE;
+        this.token = String(DESKTOP.bridgeToken || '');
+        return Promise.resolve(self);
+      }
       return FD.store.getSetting('local.base', DEFAULT_BASE).then(function (v) {
         self.base = String(v || DEFAULT_BASE).replace(/\/+$/, '');
         return FD.store.getSetting('local.token', '');
@@ -70,7 +81,9 @@
         })
         .catch(function (e) {
           self.status = null;
-          self.lastError = '브리지가 응답하지 않습니다 — 터미널에서 python3 local/server.py 를 실행하세요';
+          self.lastError = DESKTOP
+            ? '내장 브리지가 응답하지 않습니다 — 앱을 다시 시작해 주세요'
+            : '브리지가 응답하지 않습니다 — 터미널에서 python3 local/server.py 를 실행하세요';
           throw new Error(self.lastError);
         })
         .then(function (v) { clearTimeout(timer); return v; },
@@ -465,7 +478,11 @@
       var float = document.getElementById('slide-edit-float');
       if (float) float.addEventListener('click', function () { self.openEditModal(); });
 
-      this.load().then(function () { self.render(); });
+      this.load().then(function () {
+        self.render();
+        /* 데스크톱 앱은 내장 브리지가 항상 떠 있으니 상태를 미리 확인해 둔다 */
+        if (DESKTOP) self.probe().catch(function () { /* 상태 문구로 안내 */ });
+      });
     }
   };
 

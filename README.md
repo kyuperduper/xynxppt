@@ -278,6 +278,62 @@ claude mcp add --transport http xynxppt http://localhost:4790/mcp \
 
 MCP가 만든 덱 파일은 웹 에디터의 **JSON 불러오기**로도 바로 열립니다.
 
+## 데스크톱 앱 (Electron)
+
+웹 앱을 그대로 담은 데스크톱 창입니다. **Python 브리지를 따로 띄우거나 연결 토큰을 입력할 필요가 없습니다** —
+Electron 메인 프로세스가 같은 출처(`http://127.0.0.1:<port>`)에 내장 브리지를 열고 `web/`을 그대로 서빙합니다.
+
+| 기능 | 웹 단독 | 데스크톱 앱 |
+|---|---|---|
+| PowerPoint에서 이 슬라이드 편집(왕복) | `python3 local/server.py` + 토큰 | 앱 내장 (임시 세션 → PowerPoint → 저장 감지 → 자동 반영) |
+| PowerPoint로 바로 열기 | `POST /open-pptx` | 앱 내장 (앱 데이터 폴더의 `opened/`에 저장 후 실행) |
+| 로컬 폴더 자료함 스캔·검색·삽입 | `--library-dir` | 앱 내장 (메뉴에서 폴더 선택, OOXML 텍스트 색인) |
+| `.pptx` / `.figdeck.json` 더블클릭 | PWA `file_handlers` | OS 파일 연결 (`argv` · `open-file` · 두 번째 실행) |
+
+**실행** (Node 20+)
+
+```bash
+cd desktop
+npm install        # Electron + electron-builder
+npm start          # web/ → desktop/web 동기화 후 앱 실행
+```
+
+첫 실행 때 앱 데이터 폴더(`~/Library/Application Support/XynxPPT`, `%APPDATA%\XynxPPT`, `~/.config/XynxPPT`)에
+`library/`(자료함 기본 폴더) · `opened/` · `edit-sessions/`를 만듭니다. 내 폴더를 자료함으로 쓰려면
+**파일 > 자료함 폴더 선택…** 을 고르면 됩니다(하위 폴더까지, `~$`·숨김 폴더는 건너뜀).
+
+**자체 점검** — 창을 띄우고 내장 브리지 연결까지 확인한 뒤 결과를 JSON으로 찍습니다.
+
+```bash
+cd desktop && npx electron . --selftest     # 패키징된 앱은: XynxPPT --selftest
+```
+
+**빌드**
+
+```bash
+cd desktop
+npm run dist:mac   # dist/*.dmg · *.zip (x64 + arm64)
+npm run dist:win   # dist/*.exe (NSIS 설치본 + portable)
+npm run dist       # 현재 OS
+```
+
+서명 인증서가 없으면 unsigned로 나옵니다 — macOS Gatekeeper·Windows SmartScreen 경고를 한 번 넘겨야 합니다.
+파일 연결(`.pptx`, `.figdeck.json`)·아이콘·앱 ID는 `desktop/package.json`의 `build`에 있습니다.
+
+**GitHub Actions** — `.github/workflows/desktop-build.yml`
+
+- 태그를 밀면(`git tag v2.8.0 && git push origin v2.8.0`) macOS(.dmg/.zip)와 Windows(.exe)를 빌드해
+  **아티팩트와 GitHub Release**에 올립니다.
+- Actions 탭에서 **Run workflow**(workflow_dispatch)로 같은 빌드를 수동 실행할 수 있습니다.
+- 빌드 전에 Node 테스트(`npm test`)를 돌리고, macOS 러너에서는 실제 Electron 창 스모크까지 확인합니다.
+
+**검증**
+
+```bash
+cd desktop && npm test            # 내장 브리지 라우트 · 자료함 색인 · 경로 안전 (node --test)
+npx electron test/smoke-main.js   # 실제 창: 브리지 연결 · 자료함 · 바로 열기 · 한 장 왕복 · OS 파일 열기
+```
+
 ## Google Drive 백업 설정
 
 1. <https://console.cloud.google.com> → 새 프로젝트 → **API 및 서비스** 에서 **Google Drive API** 사용 설정
@@ -352,6 +408,7 @@ python3 tests/test_slide_bridge.py # 한 장 왕복 브리지 라우트 (토큰�
 python3 tests/test_slide_io.py     # 1장 추출 → 교체 → 전체 덱 원본 XML 보존 · Ctrl+Z · 우클릭 메뉴 · 브리지 자동 반영
 python3 tests/test_mcp.py     # MCP stdio·HTTP 핸드셰이크 + 도구 12종 + 토큰·CORS + export/import 라운드트립
 python3 tests/test_library_bridge.py  # 자료함 브리지 라우트(스캔·검색·슬라이드) + 토큰·출처·경로 탈출
+cd desktop && npm test        # 데스크톱 내장 브리지 · 자료함 색인 (Electron 없이 Node 만으로)
 python3 tests/make_library_decks.py   # 자료함 테스트용 덱 3개 (같은 제목 2버전 + 차트 덱)
 python3 tests/make_report_pptx.py     # 불러오기 보고서 테스트용 덱 (쉐브론·SmartArt·병합 셀·혼합 런)
 python3 tests/verify_pptx.py tests/out/verify-parity.pptx --tables 1 --charts 1 --groups 1 \
@@ -464,6 +521,15 @@ figdeck/                  # 저장소 이름은 xynxppt
 │  ├─ mcp_server.py       # MCP 서버 (stdio JSON-RPC) + 도구 12종
 │  ├─ library.py          # 자료함 브리지 — --library-dir 폴더 .pptx 슬라이드 색인/검색/추출
 │  └─ server.py           # MCP HTTP 서버 (POST /mcp, /open-pptx, /library/*, /edit-slide · 기본 포트 4790)
+├─ desktop/               # Electron 데스크톱 앱 — web/을 그대로 담고 브리지를 내장
+│  ├─ main.js             # 창·메뉴·파일 연결(argv/open-file)·IPC·내장 브리지 기동·--selftest
+│  ├─ preload.js          # window.xynxDesktop (bridgeBase·bridgeToken·파일/명령/폴더 IPC)
+│  ├─ bridge-core.js      # 내장 HTTP 브리지 (/open-pptx · /edit-slide · /library/* · 정적 서빙)
+│  ├─ library-index.js    # .pptx OOXML 색인 (JSZip — 제목·본문·표/차트·노트·슬라이드 크기)
+│  ├─ settings.js, web-vendor.js, scripts/sync-web.js
+│  ├─ build/icon.png      # 앱 아이콘 (512px)
+│  └─ test/               # node --test (브리지·색인) + smoke-main.js (실제 Electron 창 스모크)
+├─ .github/workflows/desktop-build.yml  # 태그(v*)·수동 실행 → macOS dmg/zip · Windows exe
 ├─ web/
 │  ├─ index.html          # 툴바 · 사이드바 · 인스펙터 · 노트바 · 발표/Drive 모달 마크업
 │  ├─ manifest.webmanifest
@@ -489,6 +555,7 @@ figdeck/                  # 저장소 이름은 xynxppt
 │  ├─ js/components.js    # 컴포넌트 마스터/인스턴스, 실시간 동기화, Detach, 컴포넌트 패널
 │  ├─ js/contextmenu.js   # 피그마식 우클릭 메뉴(캔버스·요소·레이어·슬라이드·컴포넌트 + 서브메뉴)
 │  ├─ js/local.js         # 로컬 브리지 클라이언트 (열기 · 한 장 편집 세션 폴링/자동 반영 · 상태 모달)
+│  ├─ js/desktop.js       # Electron 셸 연결 (OS 파일 열기 · 메뉴 명령 · 내장 브리지 안내) — 브라우저에서는 무동작
 │  ├─ js/app.js           # 툴바·단축키·발표 모드·레이아웃 메뉴·드래그&드롭·슬라이드 왕복 액션·window.FigDeck API
 │  ├─ vendor/pptxgen.bundle.js
 │  └─ vendor/jszip.min.js # 오프라인용 로컬 번들 (CDN 미사용)
@@ -545,6 +612,8 @@ figdeck/                  # 저장소 이름은 xynxppt
 
 ## 알려진 한계
 
+- 데스크톱 앱은 서명 인증서가 없어 빌드가 unsigned입니다 — macOS Gatekeeper·Windows SmartScreen 경고를 한 번 넘겨야 합니다.
+  Drive OAuth 로그인 창은 앱 밖 기본 브라우저로 열립니다.
 - 애니메이션은 없습니다(전환은 페이드/슬라이드 2종).
 - 부분 서식(한 문단 안 일부 글자만 굵게/색)은 아직 없습니다. 도형 안 텍스트는 도형 전체 서식으로 적용됩니다.
 - 표는 균등 열 너비/행 높이입니다. 열 너비 드래그 조절은 다음 단계.

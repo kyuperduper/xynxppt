@@ -1090,6 +1090,12 @@
             return { slides: res.doc.slides.length, stats: res.stats };
           });
         },
+        /* 데스크톱 셸이 넘긴 바이트/텍스트를 .pptx·.json 으로 열기 (파일 선택창과 같은 경로) */
+        openFileBuffer: function (data, name) {
+          var file = (typeof File !== 'undefined') ? new File([data], name || 'document.pptx') : null;
+          if (!file) return Promise.reject(new Error('파일을 만들 수 없습니다'));
+          return importFile(file);
+        },
         statsLine: FD.importer.statsLine,
         loadJsonText: function (t) { return FD.exporter.loadJsonText(t); },
         addSlide: function (preset) { return FD.model.addSlide(FD.state.currentSlideId, preset).id; },
@@ -1316,6 +1322,7 @@
           insert: function (id, opts) { return FD.library ? FD.library.insert(id, opts) : Promise.resolve(null); },
           setTag: function (id, tag) { return FD.library ? FD.library.setTag(id, tag) : Promise.resolve(null); },
           clear: function () { return FD.library ? FD.library.clear() : Promise.resolve(false); },
+          bridgeConnect: function (opts) { return FD.library ? FD.library.bridgeConnect(opts) : Promise.resolve(null); },
           updates: function () { return FD.library ? FD.library.checkUpdates() : Promise.resolve([]); },
           checkUpdates: function () { return FD.library ? FD.library.checkUpdates() : Promise.resolve([]); },
           groups: function () { return FD.library ? FD.library.groups() : Promise.resolve([]); },
@@ -1323,6 +1330,8 @@
         }
       };
       document.body.dataset.ready = '1';
+      /* 데스크톱 셸(js/desktop.js)이 파일 열기·자료함 연결을 걸 수 있도록 알린다 */
+      document.dispatchEvent(new CustomEvent('figdeck:ready'));
       if (FD.store.migrated) FD.toast('localStorage 문서를 IndexedDB로 옮겼어요');
     }).catch(function (e) {
       console.error(e);

@@ -730,7 +730,15 @@
         <button class="pop-x" id="local-close" title="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
       <div class="modal-body">
-        <div class="drive-sec">
+        <div class="drive-sec" id="local-desktop-note" hidden>
+          <div class="sec-label">내장 브리지</div>
+          <div class="drive-empty">
+            데스크톱 앱이 <code id="local-desktop-base">127.0.0.1</code> 에 브리지를 직접 띄웠습니다 —
+            Python 실행도, 연결 토큰 입력도 필요 없습니다. 받은 .pptx는
+            <code id="local-desktop-dir">앱 데이터/opened</code> 에 저장한 뒤 OS 기본 앱(PowerPoint)으로 엽니다.
+          </div>
+        </div>
+        <div class="drive-sec" data-desktop-hide>
           <div class="sec-label">1 · 터미널에서 브리지 실행</div>
           <div class="local-cmd"><code id="local-cmd">python3 local/server.py</code></div>
           <div class="drive-empty">
@@ -738,7 +746,7 @@
             저장 위치는 <code>--open-dir</code>로 바꿀 수 있고, <code>XYNXPPT_NO_LAUNCH=1</code>이면 실행하지 않고 저장만 합니다(헤드리스·테스트).
           </div>
         </div>
-        <div class="drive-sec">
+        <div class="drive-sec" data-desktop-hide>
           <div class="sec-label">2 · 연결 토큰</div>
           <div class="row">
             <label class="fld grow"><span>토큰</span><input type="text" id="local-token" data-testid="local-token" placeholder="서버 콘솔의 token 값" spellcheck="false" autocomplete="off"></label>
@@ -949,8 +957,9 @@
 <script src="js/components.js"></script>
 <script src="js/contextmenu.js"></script>
 <script src="js/app.js"></script>
+<script src="js/desktop.js"></script>
 <script>
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  if ('serviceWorker' in navigator && location.protocol !== 'file:' && !window.xynxDesktop) {
     window.addEventListener('load', function () {
       navigator.serviceWorker.register('sw.js', { scope: './' }).catch(function (e) {
         console.warn('service worker 등록 실패', e);

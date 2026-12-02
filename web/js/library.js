@@ -401,27 +401,70 @@
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (body) {
         if (!res.ok || !body || body.ok === false) throw new Error((body && body.error) || ('브리지 오류 ' + res.status));
-        var slide = body.slide;
-        var made = FD.model.pasteSlides({
-          app: 'figdeck', kind: 'slides', version: 2,
-          slideW: body.slideW || FD.model.doc.slideW, slideH: body.slideH || FD.model.doc.slideH,
-          components: [], slides: [slide]
-        }, opts.afterId || FD.state.currentSlideId, opts.atStart === true);
-        var sid = made[0];
-        var s = sid ? FD.model.slide(sid) : null;
-        if (s) {
-          s.library = {
-            id: item.id, sourceFile: item.sourceFile, slideIndex: item.slideIndex,
-            title: item.title, groupKey: item.groupKey, modifiedAt: item.modifiedAt,
-            tag: item.tag || 'draft', insertedAt: new Date().toISOString(), bridge: true
-          };
-        }
-        FD.model.saveNow();
-        FD.view.render();
-        FD.toast('브리지 폴더에서 “' + (item.title || '슬라이드') + '”을(를) 넣었어요');
-        return { slideId: sid, entry: item.id };
+        /* 데스크톱 내장 브리지는 원본 .pptx 바이트를 주고, 슬라이드 해석은 웹 importer 가 한다 */
+        if (body.raw && body.data) return pasteBridgeRaw(item, body, opts);
+        return pasteBridgeSlide(item, body, opts);
       });
     });
+  }
+
+  function pasteBridgeSlide(item, body, opts) {
+    var made = FD.model.pasteSlides({
+      app: 'figdeck', kind: 'slides', version: 2,
+      slideW: body.slideW || FD.model.doc.slideW, slideH: body.slideH || FD.model.doc.slideH,
+      components: [], slides: [body.slide]
+    }, opts.afterId || FD.state.currentSlideId, opts.atStart === true);
+    var sid = made[0];
+    var s = sid ? FD.model.slide(sid) : null;
+    if (s) {
+      s.library = {
+        id: item.id, sourceFile: item.sourceFile, slideIndex: item.slideIndex,
+        title: item.title, groupKey: item.groupKey, modifiedAt: item.modifiedAt,
+        tag: item.tag || 'draft', insertedAt: new Date().toISOString(), bridge: true
+      };
+    }
+    FD.model.saveNow();
+    FD.view.render();
+    FD.toast('브리지 폴더에서 “' + (item.title || '슬라이드') + '”을(를) 넣었어요');
+    return { slideId: sid, entry: item.id };
+  }
+
+  /* 데스크톱: 브리지가 준 .pptx 바이트를 그 자리에서 읽어 그 슬라이드만 넣는다 */
+  function pasteBridgeRaw(item, body, opts) {
+    var buf = base64ToBuffer(body.data);
+    return FD.importer.importArrayBuffer(buf, body.name || item.fileName || 'library.pptx').then(function (res) {
+      var index = (typeof item.slideIndex === 'number' && item.slideIndex >= 0) ? item.slideIndex : (body.index || 0);
+      var slide = (res.doc.slides || [])[index];
+      if (!slide) throw new Error('슬라이드를 찾지 못했습니다 — 자료함을 다시 스캔해 주세요');
+      var made = FD.model.pasteSlides({
+        app: 'figdeck', kind: 'slides', version: 2,
+        slideW: res.doc.slideW || body.slideW || FD.model.doc.slideW,
+        slideH: res.doc.slideH || body.slideH || FD.model.doc.slideH,
+        components: [], slides: [slide]
+      }, opts.afterId || FD.state.currentSlideId, opts.atStart === true);
+      var sid = made[0];
+      var s = sid ? FD.model.slide(sid) : null;
+      if (s) {
+        s.library = {
+          id: item.id, sourceFile: item.sourceFile, fileName: item.fileName, slideIndex: index,
+          title: item.title, groupKey: item.groupKey, modifiedAt: item.modifiedAt,
+          tag: item.tag || 'draft', insertedAt: new Date().toISOString(), bridge: true
+        };
+        s.name = item.title || s.name;
+      }
+      FD.model.saveNow();
+      FD.view.render();
+      FD.toast('자료함 폴더에서 “' + (item.title || '슬라이드') + '”을(를) 넣었어요 · 출처: ' + item.sourceFile);
+      return { slideId: sid, entry: item.id };
+    });
+  }
+
+  function base64ToBuffer(b64) {
+    var text = String(b64 || '').replace(/^data:[^,]*,/, '');
+    var bin = atob(text);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
   }
 
   /* ── 버전 · 태그 ── */
@@ -502,7 +545,8 @@
          (info && info.dir ? (' · ' + info.dir) : ''));
   }
 
-  function bridgeConnect() {
+  function bridgeConnect(opts) {
+    opts = opts || {};
     var lb = FD.localBridge;
     return lb.probe().then(function () {
       return fetch(lb.base + '/library/scan', { method: 'POST', headers: lb.headers({ 'Content-Type': 'application/json' }), body: '{}' });
@@ -517,13 +561,13 @@
       state.bridge.items = (body.items || []).map(decorateBridge);
       bridgeStatus(body);
       render();
-      FD.toast('브리지 폴더 색인을 불러왔어요 · ' + state.bridge.items.length + '장');
+      if (!opts.quiet) FD.toast('브리지 폴더 색인을 불러왔어요 · ' + state.bridge.items.length + '장');
       return state.bridge.items;
     }).catch(function (e) {
       state.bridge.on = false;
       state.bridge.error = String((e && e.message) || e);
       renderStatus();
-      FD.toast('브리지 폴더에 연결하지 못했어요 — local/server.py --library-dir 로 실행했는지 확인하세요', true);
+      if (!opts.quiet) FD.toast('브리지 폴더에 연결하지 못했어요 — 자료함 폴더를 선택했는지 확인하세요', true);
       throw e;
     });
   }
@@ -844,6 +888,7 @@
     status: status,
     groupKeyFor: groupKeyFor,
     textOfSlide: textOfSlide,
-    render: render
+    render: render,
+    bridgeConnect: bridgeConnect
   };
 })(window.FD);
