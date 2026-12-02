@@ -176,6 +176,16 @@ def main():
         print(rep_a.text())
         check("A 패키지 무결성", rep_a.ok, [c["name"] for c in rep_a.failures()])
 
+        # A2. 슬라이드 단위 속성(전환) 변경도 '수정됨'으로 판정 → 되돌리면 다시 미수정
+        page.evaluate("FigDeck.setTransition('fade')")
+        page.wait_for_timeout(250)
+        counts_t = page.evaluate("FigDeck.passthrough.counts()")
+        check("전환 변경 → 그 장만 새로 생성", counts_t["preserved"] == 4 and counts_t["rebuilt"] == 1, counts_t)
+        page.evaluate("FigDeck.undo()")
+        page.wait_for_timeout(250)
+        counts_t2 = page.evaluate("FigDeck.passthrough.counts()")
+        check("되돌리면 다시 5장 미수정", counts_t2["preserved"] == 5, counts_t2)
+
         # 내보내기 메뉴 안내 문구
         page.click("[data-testid=btn-export-menu]")
         page.wait_for_timeout(150)
