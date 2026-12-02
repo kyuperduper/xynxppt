@@ -192,6 +192,7 @@ async function createBridge(opts) {
   const sessions = new Map();
   /** @type {Map<string, {mtimeMs:number, items: Array}>} */
   const libraryCache = new Map();
+  let lastLibraryDir = '';
   let lastLibraryError = '';
 
   const server = http.createServer((req, res) => {
@@ -590,7 +591,8 @@ async function createBridge(opts) {
 
   async function scanLibrary(force) {
     const dir = requireLibraryDir();
-    if (force) libraryCache.clear();
+    if (force || dir !== lastLibraryDir) libraryCache.clear();
+    lastLibraryDir = dir;
     const files = await indexer.listPptxFiles(dir);
     const items = [];
     for (const entry of files) {
@@ -704,7 +706,17 @@ async function createBridge(opts) {
   async function close() {
     for (const info of sessions.values()) closeSession(info);
     sessions.clear();
-    await new Promise((resolve) => server.close(() => resolve()));
+    /* keep-alive 소켓 때문에 close 콜백이 늦어져 앱 종료가 멈추지 않게 연결을 끊고 1.5초 뒤 포기한다 */
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; resolve(); } };
+      try { server.close(finish); } catch (e) { finish(); }
+      if (typeof server.closeAllConnections === 'function') {
+        try { server.closeAllConnections(); } catch (e) { /* 이미 닫힘 */ }
+      }
+      const timer = setTimeout(finish, 1500);
+      if (timer.unref) timer.unref();
+    });
   }
 
   return {
