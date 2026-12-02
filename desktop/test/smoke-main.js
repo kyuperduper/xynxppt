@@ -108,6 +108,15 @@ async function run() {
       await FD.library.bridgeConnect({ quiet: true });
       out.libraryOn = FD.library.status().bridge.on;
       out.libraryItems = FD.library.status().bridge.items;
+      /* 데스크톱 raw 경로: 검색 결과 id 로 실제 삽입까지 */
+      const lb = FD.localBridge;
+      const found = await fetch(lb.base + '/library/search?q=', { headers: lb.headers() }).then(r => r.json());
+      const first = (found.items || [])[0];
+      if (first) {
+        const before = window.FigDeck.getDoc().slides.length;
+        await FD.library.insert(first.id);
+        out.insert = { title: first.title, before: before, after: window.FigDeck.getDoc().slides.length };
+      }
     } catch (e) { out.libraryError = String(e && e.message || e); }
 
     try {
@@ -199,6 +208,7 @@ async function run() {
   const ok = result.figDeck && result.ready && result.desktop && result.connected &&
     result.health && result.health.desktop === true &&
     result.libraryOn && result.libraryItems >= 1 &&
+    result.insert && result.insert.after === result.insert.before + 1 &&
     result.opened && result.openedSlides === 1 && result.modalUsesDesktop &&
     result.openPptxSaved && result.osOpen && result.osOpen.ok &&
     roundTrip.ok !== false;
