@@ -549,6 +549,7 @@
       var job = FD.store.saveDoc(doc, opts || {}).then(function (res) {
         if (res && res.status === 'saved') {
           doc.rev = res.rev;
+          self.loadState = 'ok';          /* 첫 실행(not_found) 이후에는 정상 상태 */
           self.setSaveState('saved', res);
           FD.bus && FD.bus.emit('saved', res);
         } else if (res && res.status === 'conflict') {
