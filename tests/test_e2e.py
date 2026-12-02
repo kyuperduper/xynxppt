@@ -2800,6 +2800,315 @@ def read_error_then_open_json_unlocks_saving(page):
     again.close()
 
 
+# ─────────────────────── 2.6 확장 (보고서 · 찾기 · 오버라이드 · 자료함) ───────────────────────
+
+REPORT_PPTX = os.path.join(OUT, "report-sample.pptx")
+LIBRARY_DIR = os.path.join(OUT, "library")
+
+
+def pptx_texts(path):
+    from pptx import Presentation
+    prs = Presentation(path)
+    out = []
+    for slide in prs.slides:
+        for shape in slide.shapes:
+            if getattr(shape, "has_text_frame", False):
+                out.append(shape.text_frame.text)
+    return "\n".join(out)
+
+
+@test
+def import_report_lists_simplified_skipped_and_navigates(page):
+    """.pptx를 열면 'N장 불러옴 · 확인할 슬라이드 M장' 배너가 뜨고, 보고서 항목을 누르면 그 슬라이드로 간다."""
+    sys.path.insert(0, os.path.join(ROOT, "tests"))
+    from make_report_pptx import build as build_report
+    os.makedirs(OUT, exist_ok=True)
+    build_report(REPORT_PPTX)
+
+    page.set_input_files("[data-testid=file-open-pptx]", REPORT_PPTX)
+    page.wait_for_function("() => FigDeck.getDoc().slides.length === 2", timeout=30000)
+    page.wait_for_timeout(400)
+
+    rep = page.evaluate("FigDeck.report.last()")
+    assert_eq(rep["importedSlides"], 2, "imported slides")
+    assert_true(rep["counts"]["simplified"] >= 1, "simplified count")
+    assert_true(rep["counts"]["skipped"] >= 1, "skipped count")
+    assert_true(rep["counts"]["approximated"] >= 1, "approximated count")
+    assert_eq(rep["slidesWithIssues"], 2, "both slides reported")
+    reasons = " ".join(item["reason"] for s in rep["slides"] for item in s["items"])
+    assert_true("SmartArt" in reasons, "SmartArt skipped reason: " + reasons[:120])
+    assert_true("사각형으로 단순화" in reasons, "shape simplification reason")
+
+    # 배너
+    assert_eq(page.locator("[data-testid=import-banner]").is_visible(), True, "banner visible")
+    banner_text = page.inner_text("[data-testid=import-banner-text]")
+    assert_true("2장 불러옴" in banner_text, banner_text)
+    assert_true("확인할 슬라이드 2장" in banner_text, banner_text)
+
+    page.click("[data-testid=import-banner-open]")
+    assert_eq(page.locator("[data-testid=import-report-modal]").is_visible(), True, "report modal")
+    kinds = page.evaluate("[...document.querySelectorAll('.report-item')].map(e => e.dataset.kind)")
+    assert_true("skipped" in kinds and "simplified" in kinds, str(kinds))
+    assert_eq(page.locator("[data-testid^=import-report-slide-]").count(), 2, "slide groups")
+
+    # 두 번째 슬라이드 항목 → 슬라이드 2로 이동
+    page.click("[data-testid=import-report-item-1-0]")
+    page.wait_for_timeout(250)
+    assert_eq(state(page)["currentSlideId"], doc(page)["slides"][1]["id"], "jumped to slide 2")
+    assert_eq(page.locator("[data-testid=import-report-modal]").is_hidden(), True, "modal closed")
+
+    # 닫은 뒤에는 열기 메뉴의 '불러오기 보고서'로 다시 열 수 있다
+    page.evaluate("() => FigDeck.report.open()")
+    assert_eq(page.locator("[data-testid=import-report-modal]").is_visible(), True, "reopened")
+    page.evaluate("() => FigDeck.report.close()")
+    assert_eq(page.errors, [], "console errors")
+
+
+def find_deck():
+    return {
+        "app": "figdeck", "version": 2, "title": "Find Check", "aspect": "16:9",
+        "slideW": 1280, "slideH": 720,
+        "slides": [
+            {"name": "매출 장", "background": "#FFFFFF", "notes": "노트에도 매출 언급", "elements": [
+                {"id": "el_f_text", "type": "text", "name": "본문", "x": 40, "y": 40, "w": 600, "h": 80,
+                 "text": "이번 분기 매출은 증가했습니다", "fontSize": 24},
+                {"id": "el_f_table", "type": "table", "name": "표", "x": 40, "y": 160, "w": 420, "h": 200,
+                 "rows": 2, "cols": 2, "cells": [[{"text": "항목"}, {"text": "값"}],
+                                                    [{"text": "매출"}, {"text": "120"}]]},
+                {"id": "el_f_chart", "type": "chart", "name": "차트", "x": 520, "y": 160, "w": 420, "h": 260,
+                 "chartType": "bar", "labels": ["매출", "비용"], "values": [10, 20],
+                 "chartTitle": "매출 추이", "seriesName": "매출"},
+            ]},
+            {"name": "둘째 장", "background": "#FFFFFF", "notes": "", "elements": [
+                {"id": "el_f_other", "type": "text", "name": "다른 글", "x": 40, "y": 40, "w": 600, "h": 80,
+                 "text": "두 번째 슬라이드", "fontSize": 24},
+            ]},
+        ]
+    }
+
+
+@test
+def find_replace_deck_wide(page):
+    """Ctrl+H로 전 슬라이드(텍스트·표·차트·노트)를 찾고, 선택/전체 바꾸기 + 복구 스냅샷 + 한 번의 Undo."""
+    page.evaluate("t => FigDeck.loadJsonText(t)", json.dumps(find_deck(), ensure_ascii=False))
+    page.wait_for_timeout(300)
+
+    page.keyboard.press("Control+h")
+    page.wait_for_timeout(200)
+    assert_eq(page.locator("[data-testid=find-modal]").is_visible(), True, "find modal by Ctrl+H")
+
+    page.fill("[data-testid=find-q]", "매출")
+    page.wait_for_timeout(350)
+    summary = page.inner_text("[data-testid=find-summary]")
+    assert_true("6개 일치" in summary, summary)          # 텍스트1 + 표1 + 라벨1 + 차트제목1 + 시리즈1 + 노트1
+    assert_true("슬라이드 1장" in summary, summary)
+    assert_eq(page.locator("[data-testid^=find-result-]").count(), 6, "result rows")
+    assert_eq(page.locator("[data-testid^=find-group-]").count(), 1, "slide groups")
+
+    # 결과를 누르면 해당 슬라이드로 이동
+    page.locator(".find-row-main").first.click()
+    page.wait_for_timeout(200)
+    assert_eq(state(page)["currentSlideId"], doc(page)["slides"][0]["id"], "jumped")
+
+    # 결과 한 곳만 바꾸기
+    page.fill("[data-testid=find-r]", "수익")
+    page.locator(".find-row-replace").first.click()
+    page.wait_for_timeout(400)
+    d = doc(page)
+    assert_eq(d["slides"][0]["elements"][0]["text"], "이번 분기 수익은 증가했습니다", "one replaced")
+    summary = page.inner_text("[data-testid=find-summary]")
+    assert_true("5개 일치" in summary, summary)
+
+    # 체크 해제한 항목도 '전체 바꾸기'에는 포함되고, 복구 스냅샷이 남는다
+    page.locator(".find-row input[type=checkbox]").first.uncheck()
+    page.click("[data-testid=find-replace-all]")
+    page.wait_for_timeout(900)
+    d = doc(page)
+    s1 = d["slides"][0]
+    assert_eq(s1["elements"][1]["cells"][1][0]["text"], "수익", "table cell replaced")
+    assert_eq(s1["elements"][2]["chartTitle"], "수익 추이", "chart title replaced")
+    assert_eq(s1["elements"][2]["labels"][0], "수익", "chart label replaced")
+    assert_eq(s1["elements"][2]["seriesName"], "수익", "series name replaced")
+    assert_eq(s1["notes"], "노트에도 수익 언급", "notes replaced")
+    summary = page.inner_text("[data-testid=find-summary]")
+    assert_true("0개 일치" in summary or "일치하는 곳이 없" in summary, summary)
+
+    snaps = page.evaluate("FigDeck.snapshots()")
+    assert_true(any("찾기·바꾸기" in (s.get("label") or "") for s in snaps), str([s.get("label") for s in snaps])[:160])
+
+    # 한 번의 Undo 로 '전체 바꾸기'가 통째로 되돌아온다 (선택 바꾸기는 그 앞 단계에 남음)
+    page.evaluate("() => FigDeck.undo()")
+    page.wait_for_timeout(300)
+    d = doc(page)
+    assert_eq(d["slides"][0]["elements"][0]["text"], "이번 분기 수익은 증가했습니다", "undo keeps the earlier single replace")
+    assert_eq(d["slides"][0]["elements"][1]["cells"][1][0]["text"], "매출", "undo table")
+    assert_eq(d["slides"][0]["elements"][2]["chartTitle"], "매출 추이", "undo chart title")
+    assert_eq(d["slides"][0]["notes"], "노트에도 매출 언급", "undo notes")
+    page.evaluate("() => FigDeck.undo()")
+    page.wait_for_timeout(250)
+    assert_eq(doc(page)["slides"][0]["elements"][0]["text"], "이번 분기 매출은 증가했습니다", "second undo")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def component_instance_overrides_and_master_sync(page):
+    """인스턴스에서 고친 글자·채우기는 마스터 수정에도 남고, '되돌리기'로 기본값으로 돌아간다."""
+    deck = {
+        "app": "figdeck", "version": 2, "title": "Override", "aspect": "16:9",
+        "slideW": 1280, "slideH": 720,
+        "slides": [{"name": "s", "background": "#FFFFFF", "elements": [
+            {"id": "el_grp", "type": "group", "name": "카드", "x": 80, "y": 80, "w": 420, "h": 200, "children": [
+                {"id": "el_m_title", "type": "text", "name": "제목", "x": 20, "y": 20, "w": 380, "h": 50,
+                 "text": "원본 제목", "fontSize": 28, "color": "#101828"},
+                {"id": "el_m_body", "type": "text", "name": "본문", "x": 20, "y": 90, "w": 380, "h": 80,
+                 "text": "원본 본문", "fontSize": 18, "color": "#4A5468"},
+            ]}]}]}
+    page.evaluate("t => FigDeck.loadJsonText(t)", json.dumps(deck, ensure_ascii=False))
+    page.wait_for_timeout(200)
+    page.evaluate("() => FigDeck.select(['el_grp'])")
+    comp = page.evaluate("() => FigDeck.components.create(['el_grp'])")
+    assert_true(bool(comp), "component created")
+    inst = page.evaluate("c => FigDeck.components.addInstance(c)", comp)
+    assert_true(bool(inst), "instance added")
+    page.evaluate("id => FigDeck.select([id])", inst)
+    page.wait_for_timeout(200)
+
+    kids = page.evaluate("id => FigDeck.element(id).children.map(c => ({childId: c.childId, name: c.name, text: c.text}))", inst)
+    title_cid = [k for k in kids if k["name"] == "제목"][0]["childId"]
+    body_cid = [k for k in kids if k["name"] == "본문"][0]["childId"]
+    assert_true(bool(title_cid) and bool(body_cid), "stable childIds")
+
+    # 인스펙터에서 인스턴스 자식의 글자 바꾸기 → overrides 에 기록
+    page.fill(f"[data-testid=inst-text-{title_cid}]", "인스턴스 전용 제목")
+    page.locator(f"[data-testid=inst-text-{title_cid}]").press("Tab")
+    page.wait_for_timeout(300)
+    el = page.evaluate("id => FigDeck.element(id)", inst)
+    assert_eq([c for c in el["children"] if c["childId"] == title_cid][0]["text"], "인스턴스 전용 제목", "child text")
+    assert_eq((el["overrides"][title_cid] or {}).get("text"), "인스턴스 전용 제목", "override recorded")
+
+    # 인스턴스 자체의 채우기 변경 → @self 오버라이드
+    page.fill("#insp-fill-hex", "#FF8800")
+    page.locator("#insp-fill-hex").press("Enter")
+    page.wait_for_timeout(300)
+    el = page.evaluate("id => FigDeck.element(id)", inst)
+    assert_eq((el["overrides"].get("@self") or {}).get("fill", "").upper(), "#FF8800", "self fill override")
+
+    # 마스터 수정 → 오버라이드한 제목은 그대로, 나머지는 따라간다
+    page.evaluate("""() => {
+        FD.model.tx(() => {
+            const m = FD.model.locate('el_grp').el;
+            m.children[0].text = '마스터에서 바꾼 제목';
+            m.children[1].text = '마스터에서 바꾼 본문';
+            m.children[0].fontSize = 30;
+        });
+    }""")
+    page.wait_for_timeout(400)
+    el = page.evaluate("id => FigDeck.element(id)", inst)
+    by_id = {c["childId"]: c for c in el["children"]}
+    assert_eq(by_id[title_cid]["text"], "인스턴스 전용 제목", "override survives master edit")
+    assert_eq(by_id[body_cid]["text"], "마스터에서 바꾼 본문", "unmodified child follows master")
+    assert_eq(by_id[body_cid]["fontSize"], 18, "font kept")
+
+    # 웹 내보내기에도 인스턴스 수정이 그대로 나간다
+    with page.expect_download(timeout=60000) as dl:
+        page.click("[data-testid=btn-export]")
+    exported = os.path.join(OUT, "instance-overrides.pptx")
+    dl.value.save_as(exported)
+    texts = pptx_texts(exported)
+    assert_true("인스턴스 전용 제목" in texts, "override in pptx: " + texts[:120])
+    assert_true("마스터에서 바꾼 본문" in texts, "master text in pptx")
+
+    # '되돌리기' → 마스터 기본값으로
+    page.evaluate("id => FigDeck.select([id])", inst)
+    page.wait_for_timeout(200)
+    page.click(f"[data-testid=inst-chip-{title_cid}-text]")
+    page.wait_for_timeout(400)
+    el = page.evaluate("id => FigDeck.element(id)", inst)
+    assert_eq([c for c in el["children"] if c["childId"] == title_cid][0]["text"], "마스터에서 바꾼 제목", "reset to master")
+    assert_true(title_cid not in el["overrides"] or "text" not in el["overrides"][title_cid], "text override cleared")
+    assert_eq(page.errors, [], "console errors")
+
+
+@test
+def slide_library_scan_search_versions_insert(page):
+    """자료함: 폴더/파일 스캔 → 공백 무시 검색·필터·버전 묶음 → 사본 삽입 → 새 승인본 배지."""
+    sys.path.insert(0, os.path.join(ROOT, "tests"))
+    from make_library_decks import build as build_library
+    paths = build_library(LIBRARY_DIR)
+
+    page.set_input_files("[data-testid=library-files]", [paths["v1"], paths["v2"], paths["chart"]])
+    page.wait_for_function("() => FigDeck.library.status().indexed >= 3", timeout=90000)
+    page.wait_for_timeout(300)
+    st = page.evaluate("FigDeck.library.status()")
+    assert_eq(st["files"], 3, "three files indexed")
+    assert_true(st["groups"] >= 2, "groups " + str(st))
+
+    # 폴더 핸들(Chrome showDirectoryPicker 와 같은 모양)도 스캔된다
+    import base64 as _b64
+    with open(paths["chart"], "rb") as fh:
+        chart_b64 = _b64.b64encode(fh.read()).decode()
+    dir_result = page.evaluate("""async b64 => {
+        const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        const file = new File([bytes], 'from-dir.pptx', { lastModified: Date.now() });
+        const fileHandle = { kind: 'file', name: 'from-dir.pptx', getFile: async () => file };
+        const dir = { kind: 'directory', name: 'decks', values: async function* () { yield fileHandle; } };
+        return await FigDeck.library.scanDirectory(dir);
+    }""", chart_b64)
+    assert_true(dir_result["slides"] >= 1, "directory scan indexed: " + str(dir_result))
+
+    # 검색 — 한글 공백 무시
+    page.evaluate("() => FigDeck.library.open()")
+    page.wait_for_timeout(400)
+    page.fill("[data-testid=library-q]", "분기매출")
+    page.wait_for_timeout(500)
+    cards = page.locator("[data-testid^=lib-card-]").count()
+    assert_true(cards >= 1, "space-insensitive search found cards: %d" % cards)
+    groups = page.evaluate("FigDeck.library.groups()")
+    sales_group = [g for g in groups if any(v["title"].startswith("분기 매출") for v in g["versions"])][0]
+    assert_eq(len(sales_group["versions"]), 2, "two versions grouped")
+    assert_eq(page.locator(f"[data-testid=lib-versions-{sales_group['groupKey']}]").count(), 1, "version list shown")
+
+    # 태그·표 필터
+    page.click("[data-testid=lib-tag-delivered]")
+    page.wait_for_timeout(300)
+    assert_eq(page.locator("[data-testid^=lib-card-]").count(), 0, "no delivered yet")
+    page.click("[data-testid=lib-tag-all]")
+    page.wait_for_timeout(200)
+
+    entries = page.evaluate("FigDeck.library.all()")
+    v1 = [e for e in entries if e["sourceFile"] == "sales_v1.pptx"][0]
+    assert_true(v1["hasTable"], "table detected")
+    assert_true(v1["thumbDataUrl"].startswith("data:image/jpeg"), "thumbnail stored")
+    assert_true("매출" in v1["searchText"], "search text")
+
+    # 사본 삽입 — 같은 그룹의 옛 버전(v1)을 버전 목록에서 넣어 본다
+    before = len(slides(page))
+    older = [v for v in sales_group["versions"] if v["sourceFile"] == "sales_v1.pptx"][0]
+    newest = [v for v in sales_group["versions"] if v["sourceFile"] == "sales_v2.pptx"][0]
+    page.click(f"[data-testid=lib-insert-version-{older['id']}]")
+    page.wait_for_timeout(500)
+    d = doc(page)
+    assert_eq(len(d["slides"]), before + 1, "slide inserted")
+    added = d["slides"][1]
+    assert_eq(added["library"]["sourceFile"], "sales_v1.pptx", "source meta")
+    assert_eq(added["library"]["slideIndex"], older["slideIndex"], "slide index meta")
+    assert_eq(added["library"]["groupKey"], older["groupKey"], "group key meta")
+
+    # 카드(그룹 대표 = 최신 버전)의 태그를 승인으로 → 원본 사본 보관
+    page.select_option(f"[data-testid=lib-tag-select-{newest['id']}]", "approved")
+    page.wait_for_timeout(700)
+    tagged = page.evaluate("async id => { const all = await FigDeck.library.all(); const e = all.find(x => x.id === id); return { tag: e.tag, blob: !!e.sourceDeckBlob }; }", newest["id"])
+    assert_eq(tagged["tag"], "approved", "tag saved")
+    assert_eq(tagged["blob"], True, "approved copy kept")
+
+    # 더 새 승인본이 생겼으니 배지 알림
+    updates = page.evaluate("FigDeck.library.checkUpdates()")
+    assert_true(len(updates) >= 1, "newer approved version detected: " + str(updates)[:120])
+    assert_eq(page.locator("[data-testid=library-badge]").is_visible(), True, "badge visible")
+    assert_eq(page.locator("[data-testid=library-updates]").is_visible(), True, "update notice")
+    assert_eq(page.errors, [], "console errors")
+
+
 # ─────────────────────────── runner ───────────────────────────
 
 def main():

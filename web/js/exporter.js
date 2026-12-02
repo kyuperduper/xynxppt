@@ -69,6 +69,10 @@
   function buildPresentation() {
     if (typeof PptxGenJS === 'undefined') throw new Error('PptxGenJS 라이브러리를 찾을 수 없습니다');
     var doc = FD.model.doc;
+    /* 내보내기 직전 한 번 더 — 인스턴스의 개별 수정(overrides)이 자식에 반영된 상태로 나간다 */
+    if (FD.components && doc && (doc.components || []).length) {
+      try { FD.components.syncAll(); } catch (e) { /* 내보내기를 막지는 않는다 */ }
+    }
     var pptx = new PptxGenJS();
     pptx.layout = doc.slideW > doc.slideH * 1.4 ? 'LAYOUT_WIDE' : 'LAYOUT_4x3';
     pptx.author = 'XynxPPT';
@@ -479,6 +483,9 @@
     },
 
     exportJson: function () {
+      if (FD.components && FD.model.doc && (FD.model.doc.components || []).length) {
+        try { FD.components.syncAll(); } catch (e) { /* ignore */ }
+      }
       var doc = FD.clone(FD.model.doc);
       var blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
       var name = safeName(doc.title) + '.figdeck.json';
@@ -507,6 +514,8 @@
       FD.state.selection = [];
       FD.bus.emit('doc');
       FD.bus.emit('slide');
+      /* 다른 문서를 열었으면 지난 .pptx 불러오기 보고서 배너는 내린다 */
+      if (FD.report) FD.report.hideBanner();
       return FD.model.doc;
     },
 

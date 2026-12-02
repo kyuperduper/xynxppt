@@ -184,6 +184,50 @@ def create_doc(title: str = "Untitled deck", aspect: str = "16:9") -> Dict[str, 
 
 CONTAINER_KINDS = ("group", "frame", "instance")
 
+# 컴포넌트 인스턴스에서 개별로 바뀔 수 있는 속성 — web/js/components.js 의 OVERRIDE_KEYS 와 같습니다.
+OVERRIDE_KEYS = (
+    "text", "fill", "fillType", "gradient", "stroke", "strokeWidth", "radius", "opacity",
+    "color", "fontFamily", "fontSize", "fontWeight", "align", "valign", "lineHeight",
+    "letterSpacing", "bullet", "src",
+    "chartType", "chartTitle", "labels", "values", "seriesName", "showLegend",
+    "cells", "rows", "cols", "headerRow", "headerFill", "headerColor",
+)
+
+
+def apply_instance_overrides(el: Dict[str, Any]) -> Dict[str, Any]:
+    """인스턴스의 개별 수정(overrides)을 자식에 반영한다.
+
+    웹 내보내기(exporter.js)는 syncAll 이 이미 반영한 children 을 그리므로 결과가 같다.
+    JSON 으로만 받은 덱(children 이 마스터 그대로인 경우)도 같은 모양으로 내보내기 위해
+    여기서도 childId 기준으로 한 번 더 적용한다.
+    """
+    if not isinstance(el, dict) or el.get("type") != "instance":
+        return el
+    overrides = el.get("overrides") or {}
+    if not isinstance(overrides, dict) or not overrides:
+        return el
+
+    def walk(node: Dict[str, Any]) -> None:
+        for child in node.get("children") or []:
+            if not isinstance(child, dict):
+                continue
+            cid = child.get("childId")
+            ov = overrides.get(cid) if cid else None
+            if isinstance(ov, dict):
+                for key, value in ov.items():
+                    if key in OVERRIDE_KEYS:
+                        child[key] = copy.deepcopy(value)
+            walk(child)
+
+    walk(el)
+    self_el = el.get("self")
+    self_ov = overrides.get("@self")
+    if isinstance(self_el, dict) and isinstance(self_ov, dict):
+        for key, value in self_ov.items():
+            if key in OVERRIDE_KEYS:
+                self_el[key] = copy.deepcopy(value)
+    return el
+
 
 def _normalize_container(merged: Dict[str, Any], el: Dict[str, Any]) -> Dict[str, Any]:
     """group·frame·instance 의 자식(과 instance 의 self)을 정규화한다."""
@@ -658,6 +702,8 @@ def add_element_to_slide(slide, el: Dict[str, Any]) -> None:
     if el.get("visible") is False:
         return
     if kind in CONTAINER_KINDS:
+        if kind == "instance":
+            el = apply_instance_overrides(copy.deepcopy(el))
         # 웹 내보내기와 같게: 컨테이너의 배경(frame/instance)을 먼저 그린 뒤, 자식은 화면 위치를 유지해 펼친다.
         bg = el if kind == "frame" else (el.get("self") or {} if kind == "instance" else None)
         if isinstance(bg, dict) and bg:

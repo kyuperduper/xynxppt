@@ -12,13 +12,23 @@
     return FD.model.selectedEls();
   }
 
+  /* 인스턴스의 색·테두리·그림자는 인스턴스 자신(el)이 아니라 마스터에서 온 self 에 그린다 */
+  var GEOMETRY_KEYS = ['x', 'y', 'w', 'h', 'rotation', 'opacity'];
+  function styleTarget(el) {
+    return (el && el.type === 'instance' && el.self) ? el.self : el;
+  }
+
   function applyToSelection(patch, geometry) {
     var list = selected();
     if (!list.length) return;
     FD.model.tx(function () {
       list.forEach(function (el, i) {
-        if (geometry && i > 0) return;
-        Object.keys(patch).forEach(function (k) { el[k] = patch[k]; });
+        var tgt = styleTarget(el);
+        Object.keys(patch).forEach(function (k) {
+          if (geometry && i > 0 && GEOMETRY_KEYS.indexOf(k) >= 0) return;
+          if (GEOMETRY_KEYS.indexOf(k) >= 0) el[k] = patch[k];
+          else tgt[k] = patch[k];
+        });
       });
     });
     FD.view.render();
@@ -49,7 +59,7 @@
     function apply(v) {
       if (!v) return;
       if (!colorCapture) { FD.model.capture(); colorCapture = true; }
-      selected().forEach(function (el) { el[key] = v; });
+      selected().forEach(function (el) { styleTarget(el)[key] = v; });
       FD.view.updateSelection();
       FD.view.renderLayers();
       if (FD.state.mode === 'focus') refreshLive();
@@ -62,7 +72,7 @@
     if (h) {
       h.addEventListener('change', function () {
         var v = FD.normHex(h.value);
-        if (!v) { h.value = FD.hex6(selected()[0] && selected()[0][key] || '#FFFFFF'); return; }
+        if (!v) { h.value = FD.hex6((selected()[0] && styleTarget(selected()[0])[key]) || '#FFFFFF'); return; }
         apply(v); FD.model.commit(); colorCapture = false;
         FD.view.render();
       });
@@ -89,6 +99,175 @@
     return el.shadow || { on: false, color: '#101828', opacity: 0.35, blur: 18, dx: 0, dy: 8 };
   }
 
+  /* ── 컴포넌트 인스턴스 — 자식별 개별 수정과 '기본값으로 되돌리기' ── */
+  function instanceKids(inst) {
+    var out = [];
+    (function walk(list) {
+      (list || []).forEach(function (c) {
+        if (c.childId) out.push(c);
+        walk(c.children);
+      });
+    })(inst && inst.children);
+    return out;
+  }
+
+  function renderInstance(inst) {
+    var wrap = els['inst-rows'];
+    if (!wrap) return;
+    var comp = FD.components && inst.componentId ? FD.components.byId(inst.componentId) : null;
+    if (els['inst-name']) {
+      els['inst-name'].textContent = comp ? comp.name : (inst.masterName || '인스턴스');
+    }
+    var master = FD.components.masterForInstance(inst);
+    if (els['inst-go-master']) els['inst-go-master'].disabled = !master;
+    if (els['inst-detach']) els['inst-detach'].disabled = !inst.componentId;
+
+    var report = FD.components.overrideReport(inst);
+    var byChild = {};
+    report.forEach(function (r) { byChild[r.childId] = r; });
+    var kids = instanceKids(inst);
+    wrap.innerHTML = '';
+
+    if (!kids.length) {
+      wrap.innerHTML = '<div class="inst-empty">이 인스턴스에는 자식이 없습니다.</div>';
+      return;
+    }
+
+    kids.forEach(function (kid) {
+      var row = document.createElement('div');
+      row.className = 'inst-row';
+      row.dataset.child = kid.childId;
+      row.dataset.testid = 'inst-row-' + kid.childId;
+
+      var head = document.createElement('div');
+      head.className = 'inst-row-head';
+      var nm = document.createElement('span');
+      nm.className = 'inst-row-name';
+      nm.textContent = kid.name || FD.defaultName(kid);
+      head.appendChild(nm);
+      var ov = byChild[kid.childId];
+      if (ov) {
+        var badge = document.createElement('span');
+        badge.className = 'inst-badge';
+        badge.textContent = '수정 ' + ov.keys.length;
+        head.appendChild(badge);
+        var reset = document.createElement('button');
+        reset.className = 'inst-reset';
+        reset.dataset.reset = '*';
+        reset.textContent = '되돌리기';
+        reset.dataset.testid = 'inst-reset-' + kid.childId;
+        head.appendChild(reset);
+      }
+      row.appendChild(head);
+
+      if (FD.hasText(kid) && kid.type !== 'group') {
+        var ta = document.createElement('textarea');
+        ta.className = 'inst-text';
+        ta.rows = 1;
+        ta.spellcheck = false;
+        ta.value = kid.text || '';
+        ta.dataset.field = 'text';
+        ta.dataset.child = kid.childId;
+        ta.placeholder = '텍스트';
+        ta.dataset.testid = 'inst-text-' + kid.childId;
+        row.appendChild(ta);
+      }
+      if (kid.type === 'rect' || kid.type === 'ellipse' || kid.type === 'table' || kid.type === 'chart') {
+        var colorRow = document.createElement('label');
+        colorRow.className = 'inst-color';
+        var so = document.createElement('span');
+        so.textContent = '채우기';
+        var ci = document.createElement('input');
+        ci.type = 'color';
+        ci.value = FD.normHex(kid.fill) || '#FFFFFF';
+        ci.dataset.field = 'fill';
+        ci.dataset.child = kid.childId;
+        ci.dataset.testid = 'inst-fill-' + kid.childId;
+        colorRow.appendChild(so);
+        colorRow.appendChild(ci);
+        row.appendChild(colorRow);
+      }
+      if (ov) {
+        var chips = document.createElement('div');
+        chips.className = 'inst-chips';
+        ov.keys.forEach(function (key) {
+          var chip = document.createElement('button');
+          chip.className = 'inst-chip';
+          chip.dataset.reset = key;
+          chip.dataset.testid = 'inst-chip-' + kid.childId + '-' + key;
+          chip.textContent = key + ' ×';
+          chip.title = key + ' 을(를) 기본값으로 되돌리기';
+          chips.appendChild(chip);
+        });
+        row.appendChild(chips);
+      }
+      wrap.appendChild(row);
+    });
+  }
+
+  function findInstanceChild(inst, childId) {
+    var kids = instanceKids(inst);
+    for (var i = 0; i < kids.length; i++) if (kids[i].childId === childId) return kids[i];
+    return null;
+  }
+
+  function bindInstancePanel() {
+    var wrap = els['inst-rows'];
+    if (wrap) {
+      wrap.addEventListener('change', function (e) {
+        var t = e.target;
+        var inst = selected()[0];
+        if (!inst || inst.type !== 'instance') return;
+        var childId = t.dataset.child;
+        var kid = findInstanceChild(inst, childId);
+        if (!kid) return;
+        var field = t.dataset.field;
+        if (field === 'text') {
+          var v = t.value;
+          FD.model.tx(function () {
+            var wasAuto = kid.name === FD.defaultName(kid);
+            kid.text = v;
+            if (wasAuto) kid.name = FD.defaultName(kid);
+          });
+          FD.view.render();
+        } else if (field === 'fill') {
+          FD.model.tx(function () { kid.fill = t.value; });
+          FD.view.render();
+        }
+      });
+      wrap.addEventListener('click', function (e) {
+        var btn = e.target.closest ? e.target.closest('[data-reset]') : null;
+        if (!btn) return;
+        var inst = selected()[0];
+        if (!inst || inst.type !== 'instance') return;
+        var row = btn.closest('.inst-row');
+        var childId = row ? row.dataset.child : null;
+        var which = btn.dataset.reset;
+        FD.model.tx(function () {
+          FD.components.resetOverrides(inst, childId, which === '*' ? null : [which]);
+        });
+        FD.view.render();
+        inspector.update();
+        FD.toast(which === '*' ? '이 자식을 마스터 기본값으로 되돌렸어요' : '“' + which + '”을(를) 기본값으로 되돌렸어요');
+      });
+    }
+    if (els['inst-go-master']) {
+      els['inst-go-master'].addEventListener('click', function () {
+        var inst = selected()[0];
+        if (inst && inst.componentId) FD.components.goToMaster(inst.componentId);
+      });
+    }
+    if (els['inst-detach']) {
+      els['inst-detach'].addEventListener('click', function () {
+        var inst = selected()[0];
+        if (inst && inst.type === 'instance') {
+          FD.components.detach(inst);
+          FD.view.render();
+        }
+      });
+    }
+  }
+
   var inspector = {
     init: function () {
       [
@@ -105,8 +284,11 @@
         'tbl-rows', 'tbl-cols', 'tbl-header', 'tbl-border', 'tbl-border-hex', 'tbl-border-w',
         'cell-fill', 'cell-fill-hex', 'cell-color', 'cell-color-hex',
         'chart-labels', 'chart-values', 'chart-series', 'chart-title-input', 'chart-legend',
-        'group-info', 'btn-ungroup', 'tbl-cell-info'
+        'group-info', 'btn-ungroup', 'tbl-cell-info',
+        'sec-instance', 'inst-rows', 'inst-name', 'inst-go-master', 'inst-detach'
       ].forEach(function (id) { els[id] = $(id); });
+
+      bindInstancePanel();
 
       bindNum('insp-x', 'x');
       bindNum('insp-y', 'y');
@@ -198,9 +380,10 @@
         if (!list.length) return;
         if (!live) { FD.model.capture(); }
         list.forEach(function (el) {
-          el.fillType = 'gradient';
-          el.gradient = Object.assign({ from: '#6E5BFF', to: '#2FBF8F', angle: 90 }, el.gradient || {});
-          el.gradient[key] = v;
+          var tgt = styleTarget(el);
+          tgt.fillType = 'gradient';
+          tgt.gradient = Object.assign({ from: '#6E5BFF', to: '#2FBF8F', angle: 90 }, tgt.gradient || {});
+          tgt.gradient[key] = v;
         });
         refreshLive();
         if (!live) { FD.model.commit(); FD.view.render(); }
@@ -215,7 +398,8 @@
         if (!list.length) return;
         if (!live) FD.model.capture();
         list.forEach(function (el) {
-          el.shadow = Object.assign({ on: true, color: '#101828', opacity: 0.35, blur: 18, dx: 0, dy: 8 }, el.shadow || {}, patch);
+          var tgt = styleTarget(el);
+          tgt.shadow = Object.assign({ on: true, color: '#101828', opacity: 0.35, blur: 18, dx: 0, dy: 8 }, tgt.shadow || {}, patch);
         });
         refreshLive();
         if (!live) { FD.model.commit(); FD.view.render(); }
@@ -402,14 +586,16 @@
       $('insp-h').value = Math.round(el.h);
       $('insp-rot').value = Math.round(el.rotation || 0);
       $('insp-opacity').value = Math.round((el.opacity == null ? 1 : el.opacity) * 100);
-      $('insp-radius').value = Math.round(el.radius || 0);
-      $('insp-stroke-w').value = el.strokeWidth || 0;
+      var vis = styleTarget(el);          /* 인스턴스는 self 의 시각 속성을 보여준다 */
+      $('insp-radius').value = Math.round(vis.radius || el.radius || 0);
+      $('insp-stroke-w').value = vis.strokeWidth || 0;
 
       var isText = el.type === 'text';
       var isLine = el.type === 'line';
       var isTable = !multi && el.type === 'table';
       var isChart = !multi && el.type === 'chart';
       var isGroup = !multi && el.type === 'group';
+      var isInstance = !multi && el.type === 'instance';
       var canText = !multi && FD.hasText(el) && !isGroup;
 
       $('sec-text').hidden = !canText;
@@ -419,32 +605,34 @@
       $('sec-table').hidden = !isTable;
       $('sec-chart').hidden = !isChart;
       $('sec-group').hidden = !isGroup;
+      $('sec-instance').hidden = !isInstance;
       $('sec-align').hidden = list.length < 2;
+      if (isInstance) renderInstance(el);
 
       if (!isLine && !isGroup) {
-        var hasFill = !!el.fill;
-        $('insp-fill').value = hasFill ? FD.normHex(el.fill) : '#FFFFFF';
-        $('insp-fill-hex').value = el.fillType === 'gradient' ? '그라데이션' : (hasFill ? FD.hex6(el.fill) : '없음');
-        $('insp-fill-hex').classList.toggle('is-none', !FD.normHex(el.fill) && el.fillType !== 'gradient');
+        var hasFill = !!vis.fill;
+        $('insp-fill').value = hasFill ? FD.normHex(vis.fill) : '#FFFFFF';
+        $('insp-fill-hex').value = vis.fillType === 'gradient' ? '그라데이션' : (hasFill ? FD.hex6(vis.fill) : '없음');
+        $('insp-fill-hex').classList.toggle('is-none', !FD.normHex(vis.fill) && vis.fillType !== 'gradient');
         document.querySelectorAll('[data-fill-mode]').forEach(function (b) {
-          b.classList.toggle('active', (el.fillType || 'solid') === b.dataset.fillMode);
+          b.classList.toggle('active', (vis.fillType || 'solid') === b.dataset.fillMode);
         });
-        var g = el.gradient || { from: '#6E5BFF', to: '#2FBF8F', angle: 90 };
+        var g = vis.gradient || { from: '#6E5BFF', to: '#2FBF8F', angle: 90 };
         var gwrap = $('grad-controls');
-        if (gwrap) gwrap.hidden = el.fillType !== 'gradient';
+        if (gwrap) gwrap.hidden = vis.fillType !== 'gradient';
         if ($('grad-from')) $('grad-from').value = FD.normHex(g.from) || '#6E5BFF';
         if ($('grad-from-hex')) $('grad-from-hex').value = FD.hex6(g.from || '#6E5BFF');
         if ($('grad-to')) $('grad-to').value = FD.normHex(g.to) || '#2FBF8F';
         if ($('grad-to-hex')) $('grad-to-hex').value = FD.hex6(g.to || '#2FBF8F');
         if ($('grad-angle')) $('grad-angle').value = g.angle == null ? 90 : g.angle;
       }
-      var stroke = FD.normHex(el.stroke) || '#000000';
+      var stroke = FD.normHex(vis.stroke) || '#000000';
       $('insp-stroke').value = stroke;
-      $('insp-stroke-hex').value = FD.hex6(el.stroke || '#000000');
-      $('insp-stroke-on').checked = !!(el.stroke && el.strokeWidth > 0);
+      $('insp-stroke-hex').value = FD.hex6(vis.stroke || '#000000');
+      $('insp-stroke-on').checked = !!(vis.stroke && vis.strokeWidth > 0);
 
       if (!isLine && !isGroup) {
-        var sh = shadowOf(el);
+        var sh = shadowOf(vis);
         $('shadow-on').checked = !!sh.on;
         $('shadow-color').value = FD.normHex(sh.color) || '#101828';
         $('shadow-color-hex').value = FD.hex6(sh.color || '#101828');

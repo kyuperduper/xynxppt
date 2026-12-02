@@ -270,6 +270,7 @@
       d.dataset.type = el.type;
       if (el.type === 'rect' && el.shape && el.shape !== 'rect') d.classList.add('el-shape');
       if (!isThumb && !decor) d.dataset.el = el.id;   /* thumbnails are decorative: no queryable id */
+      if (!isThumb && decor && el.childId) d.dataset.child = el.childId;   /* 컴포넌트 인스턴스의 자식 */
       d.style.left = el.x + 'px';
       d.style.top = el.y + 'px';
       d.style.width = Math.max(1, el.w) + 'px';

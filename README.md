@@ -52,6 +52,26 @@ AI 도구가 덱을 만들고 `.pptx`까지 내보낼 수 있습니다. 브라�
   연결된 모든 인스턴스가 즉시 동기화**됩니다. 인스턴스 분리(Detach)로 독립 객체/그룹 전환,
   마스터로 이동, `.figdeck.json`·IndexedDB·`.pptx`까지 그대로 보존.
 - **스타일 복붙** — `Ctrl+Alt+C` / `Ctrl+Alt+V`. 채우기·테두리·모서리·그림자·텍스트 서식·표/차트 스타일만 전송(위치·크기는 유지).
+- **개체별 오버라이드 (2.6)** — 마스터의 자식마다 안정적인 `childId`가 붙고, 인스턴스는 자식별 `overrides`(글자·채우기·색·글꼴… )를 따로 보관합니다.
+  마스터의 디자인·색·위치·새 자식을 고쳐 전파해도 **인스턴스에서 직접 고친 값은 덮어쓰지 않고** 남습니다.
+  캔버스에서 인스턴스를 두 번 클릭하면 그 자리의 글자를 바로 편집하고, 우측 인스펙터 **인스턴스** 섹션에서
+  자식별 수정 내역(`수정 N`)과 **되돌리기**(속성 칩 × / 자식 전체)를 볼 수 있습니다. 웹·Python 내보내기 모두 같은 값으로 나갑니다.
+
+**덱 전체 작업 (2.6)**
+- **찾기 · 바꾸기** (`Ctrl+H`) — 모든 슬라이드의 텍스트·도형 글자·표 셀·차트 라벨/제목/시리즈·발표자 노트를 검색합니다.
+  `N개 일치 · 슬라이드 M장` 요약과 슬라이드별 문맥 미리보기, 체크한 항목만 바꾸기 / 전체 바꾸기.
+  전체 바꾸기 직전 **복구 스냅샷**을 남기고, 바꾸기는 한 번의 `tx`라 **`Ctrl+Z` 한 번**으로 통째로 되돌아갑니다.
+- **불러오기 보고서** — `.pptx`를 열거나 병합하면 `N장 불러옴 · 확인할 슬라이드 M장` 배너가 뜹니다.
+  변환하면서 **단순화**(프리셋 밖 도형 → 사각형)·**건너뜀**(SmartArt·미디어·OLE·AlternateContent)·**근사**(혼합 런 서식·테마 글꼴·3색 이상 그라데이션·병합 셀·다중 시리즈)를
+  슬라이드 번호·개체 이름·사유와 함께 모아 보여 주고, 항목을 누르면 그 슬라이드로 즉시 이동합니다.
+  열기 메뉴의 **불러오기 보고서**로 마지막 보고서를 다시 열 수 있습니다.
+- **슬라이드 자료함** — 상단 자료함 아이콘. Chrome/Edge에서는 **폴더 선택(`showDirectoryPicker`)** 으로 `.pptx`를 자동 스캔하고,
+  Safari 등에서는 **파일 선택(다중)** 으로 같은 색인을 만듭니다(UI에 “폴더 단위 자동 스캔은 Chrome/Edge 권장” 안내).
+  슬라이드 단위 색인은 IndexedDB의 **별도 스토어**(`library`)에 저장합니다 — `sourceFile`·`slideIndex`·`title`·`searchText`·`hasTable`·`hasChart`·
+  `thumbDataUrl`·`modifiedAt`·`tag`(초안/승인/전달)·`groupKey`(+승인본/전달본 지정 시 `sourceDeckBlob` 사본).
+  한글 **공백 무시 검색** + 태그/표·차트/버전 필터, 같은·비슷한 슬라이드는 `groupKey`로 묶여 **버전 목록**에서 골라 삽입할 수 있고,
+  삽입한 사본에는 `slide.library`(출처 파일·장 번호·버전·그룹) 메타가 남습니다. 이 덱에 넣은 그룹의 **새 승인본**이 생기면 버튼 배지로 알립니다.
+  `python3 local/server.py --library-dir <폴더>`로 켜면 브리지 폴더 색인도 함께 검색·삽입됩니다(`POST /library/scan`, `GET /library/search`, `POST /library/slide` — 토큰·출처 가드 동일).
 
 **슬라이드 다중 선택 · 복붙**
 - 슬라이드 목록(그리고 그리드 뷰)에서 **`Shift`+클릭 범위 선택, `Ctrl/⌘`+클릭 개별 토글**.
@@ -137,6 +157,20 @@ _기존 발표자료를 그대로 불러와 편집합니다 — 슬라이드·�
 
 _요소를 우클릭하면 피그마와 같은 편집 메뉴가 뜹니다. 오른쪽은 카드 하나를 프레임 컴포넌트로 등록하고
 인스턴스 두 장을 놓은 화면 — 마스터를 고치면 두 인스턴스가 함께 바뀝니다._
+
+| 불러오기 보고서 | 인스턴스 개별 수정 |
+|---|---|
+| ![불러오기 보고서](screenshots/16-import-report.png) | ![인스턴스 오버라이드](screenshots/19-instance-overrides.png) |
+
+_.pptx를 열면 무엇이 단순화·근사·건너뛰었는지 슬라이드별로 모아 보여 주고(항목 클릭 → 그 슬라이드로), 인스턴스는 자식별로 고친 글자·색만
+`수정` 배지로 표시해 마스터를 고쳐도 그대로 남깁니다._
+
+| 찾기 · 바꾸기 | 슬라이드 자료함 |
+|---|---|
+| ![찾기·바꾸기](screenshots/18-find-replace.png) | ![자료함](screenshots/17-library.png) |
+
+_`Ctrl+H` 덱 전체 찾기·바꾸기 — 표·차트·발표자 노트까지 문맥과 함께 보여 주고, 체크한 항목만 또는 전체를 바꿉니다.
+오른쪽은 폴더 스캔으로 만든 자료함 — 같은 슬라이드의 버전을 묶어 보여 주고 클릭 한 번으로 사본을 넣습니다._
 
 ## 실행
 
@@ -263,6 +297,7 @@ Google Drive 연동을 쓰려면 OAuth 클라이언트의 **승인된 JavaScript
 | `T` | 텍스트 | `Ctrl/⌘ + D` | 복제 |
 | `B` | 표 | `Ctrl/⌘ + C` / `V` | 요소 복사 / 붙여넣기(이미지 포함) |
 | `C` | 차트 | `Ctrl/⌘ + S` | 지금 저장 |
+|  |  | `Ctrl/⌘ + H` | 덱 전체 찾기·바꾸기 |
 | `F` | 프레임 | `Delete` / `Backspace` | 삭제 |
 | `G` | 포커스 ↔ 그리드 | `Ctrl/⌘ + X` / `C` / `V` | 잘라내기 / 복사 / 붙여넣기 |
 | `]` `[` | 맨 앞 / 맨 뒤로 | `Ctrl/⌘ + ]` `[` | 한 단계 앞 / 뒤로 |
@@ -282,11 +317,14 @@ Google Drive 연동을 쓰려면 OAuth 클라이언트의 **승인된 JavaScript
 ## 검증
 
 ```bash
-./tests/run_all.sh            # E2E 80 + 루트 서빙(Cloudflare) + 내보내기 검증 + MCP·브리지 테스트 전부
-python3 tests/test_e2e.py     # E2E만 (80 케이스 — 저장 안정화·복구 6 포함)
+./tests/run_all.sh            # E2E 84 + 루트 서빙(Cloudflare) + 내보내기 검증 + MCP·브리지·자료함 테스트 전부
+python3 tests/test_e2e.py     # E2E만 (84 케이스 — 저장 안정화·복구 6, 보고서·찾기·오버라이드·자료함 4 포함)
 python3 tests/test_cf_pages.py # Cloudflare Pages 루트 서빙 회귀 (308 리다이렉트 · PWA 시작 경로 · SW 캐시)
 python3 tests/test_export.py  # 다운로드 → OOXML/python-pptx 내부 검증 (frame·instance 웹/Python 패리티)
 python3 tests/test_mcp.py     # MCP stdio·HTTP 핸드셰이크 + 도구 12종 + 토큰·CORS + export/import 라운드트립
+python3 tests/test_library_bridge.py  # 자료함 브리지 라우트(스캔·검색·슬라이드) + 토큰·출처·경로 탈출
+python3 tests/make_library_decks.py   # 자료함 테스트용 덱 3개 (같은 제목 2버전 + 차트 덱)
+python3 tests/make_report_pptx.py     # 불러오기 보고서 테스트용 덱 (쉐브론·SmartArt·병합 셀·혼합 런)
 python3 tests/verify_pptx.py tests/out/verify-parity.pptx --tables 1 --charts 1 --groups 1 \
         --notes "발표자 노트입니다" --text "매출"
 python3 tests/make_external_pptx.py        # python-pptx로 만든 '외부' 4:3 덱 (Import 검증용)
@@ -304,6 +342,19 @@ E2E는 `PLAYWRIGHT_BROWSERS_PATH` / `LD_LIBRARY_PATH` 로 크로미움을 찾습
 - **복구 스냅샷** — PPTX 열기·JSON 불러오기 직전 스냅샷이 생기고 새 사본으로 복원(복원 전 상태도 다시 스냅샷)
 - **서비스 워커 캐시** — 같은 출처의 무관한 캐시가 activate 뒤에도 남고, 이전 셸 캐시는 정리됨
 - **frame·instance 패리티** — 같은 덱을 웹(PptxGenJS)과 Python(python-pptx)으로 내보내 자식 텍스트·좌표(≤1px)·배경색이 일치
+
+검증 항목(2.6 덱 전체 작업):
+
+- **불러오기 보고서** — 쉐브론·SmartArt·병합 셀·혼합 런이 든 `.pptx`를 열면 `2장 불러옴 · 확인할 슬라이드 2장` 배너,
+  보고서에 단순화/건너뜀/근사 항목이 사유와 함께 모이고, 항목 클릭으로 해당 슬라이드 이동(모달 닫힘), 다시 열기
+- **찾기·바꾸기** — `Ctrl+H` → `6개 일치 · 슬라이드 1장`(텍스트·표 셀·차트 라벨/제목/시리즈·노트), 선택 바꾸기 → 5개,
+  전체 바꾸기 → 표·차트·노트까지 반영 + `찾기·바꾸기` 복구 스냅샷, `Ctrl+Z` 한 번으로 전체 바꾸기만 되돌아감
+- **인스턴스 오버라이드** — 인스펙터에서 자식 글자·`@self` 채우기 수정 → 마스터 수정 뒤에도 인스턴스 값 유지(나머지는 동기화),
+  웹 `.pptx`에 두 값이 함께 나가고, '되돌리기' 칩으로 마스터 기본값 복귀
+- **자료함** — 파일 3개(같은 제목 2버전 + 차트) 색인, 디렉터리 핸들 스캔, `분기매출`(공백 무시) 검색, 태그/표/차트 필터,
+  버전 목록에서 삽입 + `slide.library` 출처 메타, 승인 태그 시 원본 사본 보관, 새 승인본 배지
+- **자료함 브리지** — `--library-dir` 폴더 스캔/검색/슬라이드 JSON, 토큰·출처 가드, `../`·절대 경로 거부
+- **오버라이드 내보내기 패리티** — 같은 JSON을 웹·Python으로 내보내 인스턴스 글자·`@self` 채우기가 일치
 
 검증 항목(3차 확장):
 
@@ -351,7 +402,8 @@ figdeck/                  # 저장소 이름은 xynxppt
 ├─ local/
 │  ├─ deck.py             # .figdeck.json 모델 + 네이티브 .pptx 내보내기/불러오기 (python-pptx)
 │  ├─ mcp_server.py       # MCP 서버 (stdio JSON-RPC) + 도구 12종
-│  └─ server.py           # MCP HTTP 서버 (POST /mcp, 기본 포트 4790)
+│  ├─ library.py          # 자료함 브리지 — --library-dir 폴더 .pptx 슬라이드 색인/검색/추출
+│  └─ server.py           # MCP HTTP 서버 (POST /mcp, /open-pptx, /library/* · 기본 포트 4790)
 ├─ web/
 │  ├─ index.html          # 툴바 · 사이드바 · 인스펙터 · 노트바 · 발표/Drive 모달 마크업
 │  ├─ manifest.webmanifest
@@ -367,7 +419,10 @@ figdeck/                  # 저장소 이름은 xynxppt
 │  ├─ js/inspector.js     # 인스펙터 바인딩(채우기·그라데이션·섀도·표·차트), 정렬
 │  ├─ js/raster.js        # 슬라이드 → canvas(PNG) / JPEG 페이지 PDF 생성
 │  ├─ js/exporter.js      # PptxGenJS 매핑 + OOXML 후처리(그룹·그라데이션) + JSON
-│  ├─ js/importer.js      # .pptx → 문서 모델 (JSZip + DOMParser, OOXML 직접 파싱)
+│  ├─ js/importer.js      # .pptx → 문서 모델 (JSZip + DOMParser, OOXML 직접 파싱) + 불러오기 보고서 수집
+│  ├─ js/report.js        # 불러오기 보고서 배너 · 슬라이드별 상세 모달 · 항목 → 슬라이드 이동
+│  ├─ js/find_replace.js  # 덱 전체 찾기·바꾸기 (텍스트·표·차트·노트, 복구 스냅샷 + 단일 Undo)
+│  ├─ js/library.js       # 슬라이드 자료함 (폴더/파일 스캔 · IndexedDB 색인 · 검색/버전/삽입 · 브리지 연동)
 │  ├─ js/gdrive.js        # GIS 로그인 + Drive v3 백업/복원 + 모달 UI
 │  ├─ js/actions.js       # 편집 명령(요소/슬라이드 클립보드·스타일·정렬·프레임·컴포넌트·PNG 복사)
 │  ├─ js/components.js    # 컴포넌트 마스터/인스턴스, 실시간 동기화, Detach, 컴포넌트 패널
@@ -375,7 +430,7 @@ figdeck/                  # 저장소 이름은 xynxppt
 │  ├─ js/app.js           # 툴바·단축키·발표 모드·레이아웃 메뉴·드래그&드롭·window.FigDeck API
 │  ├─ vendor/pptxgen.bundle.js
 │  └─ vendor/jszip.min.js # 오프라인용 로컬 번들 (CDN 미사용)
-├─ tests/                 # E2E(74), 루트 서빙(Cloudflare Pages), 내보내기 검증, MCP, PPTX 구조 검사, 스크린샷·아이콘·외부덱 생성
+├─ tests/                 # E2E(84), 루트 서빙(Cloudflare Pages), 내보내기 검증, MCP, 자료함 브리지, PPTX 구조 검사, 픽스처 생성
 ├─ screenshots/
 └─ docs/PRD.md, docs/ARCHITECTURE.md
 ```
@@ -392,8 +447,11 @@ figdeck/                  # 저장소 이름은 xynxppt
 - 프레임·그룹·인스턴스 컨테이너는 자식을 **컨테이너 좌상단 기준 로컬 좌표**로 저장하고, 내보낼 때 부모 오프셋을
   누적해 절대 좌표로 그립니다. 그래서 프레임을 옮기거나 키워도 자식 데이터는 그대로입니다.
 - 컴포넌트는 문서 레벨 `components[]`에 마스터 요소 id만 두고, 인스턴스는 마스터를 **크기 비율로 복제한 자식 사본**을
-  들고 있습니다. 모든 `commit()` 직후 `components.syncAll()`이 사본을 다시 만들어 "실시간 동기화"를 구현합니다
-  (히스토리 스냅샷에도 인스턴스 상태가 함께 남습니다).
+  들고 있습니다. 모든 `commit()` 직후 `components.syncAll()`이 ① 인스턴스 자식과 지난 동기화의 `base`를 비교해 **개별 수정을 `overrides`로 뽑아낸 뒤**
+  ② 마스터에서 사본을 다시 만들어 오버라이드를 덮어 "실시간 동기화 + 개별 수정 보존"을 함께 구현합니다
+  (히스토리 스냅샷에도 인스턴스 상태가 함께 남습니다). `childId`는 마스터 자식에 한 번 부여되어 마스터를 고쳐도 유지됩니다.
+- 자료함 색인은 본문 저장소(`kv`)와 **별도 IndexedDB 스토어**에 둡니다(스키마 v2). .pptx 본문은 색인에 담지 않고,
+  승인·전달로 표시한 슬라이드만 원본 `sourceDeckBlob` 사본을 보관합니다. 브리지 폴더는 mtime 캐시로 다시 읽기를 줄입니다.
 - 슬라이드 다중 복사는 `XYNXPPT-SLIDES:1` 마커 + JSON을 시스템 클립보드와 `xynxppt-slide-clipboard`(localStorage)에
   동시에 씁니다. 붙여넣기는 시스템 클립보드를 먼저 읽고, 권한이 없으면 공유 버퍼로 폴백합니다 — 그래서 다른 탭/창에서도
   같은 결과가 나옵니다. 붙여넣을 때 슬라이드·요소 id를 모두 새로 발급하고, 컴포넌트 마스터가 함께 복사되면
@@ -419,6 +477,8 @@ figdeck/                  # 저장소 이름은 xynxppt
 - Drive 토큰은 브라우저 세션 만료 전까지만 유지되며 refresh token은 쓰지 않습니다(다시 연결).
 - `.pptx` Import는 **보이는 것을 복원**하는 데 집중합니다. 한 문단 안의 부분 서식(일부 글자만 굵게/색)은
   첫 런 스타일로 단순화되고, 표 열 너비·행 높이는 균등으로 펴지며, SmartArt·애니메이션·전환은 무시됩니다.
-  프리셋 도형 외 모양(화살표·쉐브론·프리스폼 등)은 사각형으로 근사합니다.
+  프리셋 도형 외 모양(화살표·쉐브론·프리스폼 등)은 사각형으로 근사합니다. 무엇이 바뀌었는지는 **불러오기 보고서**에 사유와 함께 남습니다.
+- 자료함의 폴더 자동 스캔은 File System Access API가 있는 Chrome/Edge 전용입니다. Safari·Firefox에서는 파일 선택 폴더를 쓰거나
+  `local/server.py --library-dir` 브리지로 같은 검색을 할 수 있습니다. 승인본 사본은 지정한 시점의 파일 내용을 보관합니다.
 - MCP `export_pptx`는 그룹을 **자식 위치를 유지한 채 평탄화**합니다(그룹 개체 자체는 내보내지 않음).
   프레임·인스턴스도 웹 내보내기와 같게 **배경 도형 + 자식 객체**로 나갑니다(자식 좌표는 절대 좌표로 보존).

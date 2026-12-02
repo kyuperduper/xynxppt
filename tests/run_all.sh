@@ -31,3 +31,7 @@ python3 tests/verify_pptx.py tests/out/verify-parity.pptx \
 echo
 echo "── MCP server (stdio + HTTP) ─────────────────────"
 python3 tests/test_mcp.py
+
+echo
+echo "── Slide library bridge (HTTP) ───────────────────"
+python3 tests/test_library_bridge.py

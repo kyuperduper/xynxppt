@@ -597,6 +597,7 @@
       this.setSaveState('pending');
       FD.bus && FD.bus.emit('doc');
       FD.bus && FD.bus.emit('slide');
+      if (FD.report) FD.report.hideBanner();
       return this.persist({ force: true });
     },
 
@@ -667,6 +668,7 @@
           self.setSaveState('pending');
           FD.bus && FD.bus.emit('doc');
           FD.bus && FD.bus.emit('slide');
+          if (FD.report) FD.report.hideBanner();
           return self.saveNow().then(function () { return doc; });
         });
       });

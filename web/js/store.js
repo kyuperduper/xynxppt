@@ -13,8 +13,9 @@
   'use strict';
 
   var DB_NAME = 'xynxppt-db';
-  var DB_VERSION = 1;
+  var DB_VERSION = 2;
   var STORE = 'kv';
+  var LIB_STORE = 'library';        /* 슬라이드 자료함 색인 — 본문 저장소와 분리 */
   var LEGACY_KEY = 'figdeck.doc.v1';
   var DOC_META = 'doc.meta';
   var SNAP_PREFIX = 'snap.';
@@ -59,6 +60,12 @@
         req.onupgradeneeded = function () {
           var db = req.result;
           if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+          if (!db.objectStoreNames.contains(LIB_STORE)) {
+            var lib = db.createObjectStore(LIB_STORE, { keyPath: 'id' });
+            lib.createIndex('groupKey', 'groupKey', { unique: false });
+            lib.createIndex('tag', 'tag', { unique: false });
+            lib.createIndex('sourceFile', 'sourceFile', { unique: false });
+          }
         };
         req.onerror = function () { fallback(req.error); };
         req.onblocked = function () { fallback(new Error('IndexedDB blocked')); };
@@ -358,6 +365,91 @@
       }).then(function (list) {
         return self.set(SNAP_INDEX, list.filter(function (s) { return s.id !== id; }));
       }).then(function () { return true; });
+    },
+
+    /* ───────────── slide library (별도 스토어) ───────────── */
+    _libStore: function (mode) {
+      if (this.mode !== 'idb' || !this.db || !this.db.objectStoreNames.contains(LIB_STORE)) return null;
+      try { return this.db.transaction(LIB_STORE, mode).objectStore(LIB_STORE); } catch (e) { return null; }
+    },
+
+    libAll: function () {
+      var self = this;
+      var os = this._libStore('readonly');
+      if (!os) {
+        try {
+          var raw = window.localStorage.getItem('fd.' + LIB_STORE + '.entries');
+          return Promise.resolve(raw ? JSON.parse(raw) : []);
+        } catch (e) { return Promise.resolve([]); }
+      }
+      return new Promise(function (resolve) {
+        var req = os.getAll();
+        req.onsuccess = function () { resolve(req.result || []); };
+        req.onerror = function () { resolve([]); };
+      });
+    },
+
+    libPut: function (entries) {
+      var list = Array.isArray(entries) ? entries : [entries];
+      var self = this;
+      var os = this._libStore('readwrite');
+      if (!os) {
+        return this.libAll().then(function (existing) {
+          var byId = {};
+          existing.forEach(function (e) { byId[e.id] = e; });
+          list.forEach(function (e) { byId[e.id] = e; });
+          var merged = Object.keys(byId).map(function (k) { return byId[k]; });
+          try { window.localStorage.setItem('fd.' + LIB_STORE + '.entries', JSON.stringify(merged)); } catch (e) { /* ignore */ }
+          return merged.length;
+        });
+      }
+      return new Promise(function (resolve, reject) {
+        var tx = null;
+        try { tx = self.db.transaction(LIB_STORE, 'readwrite'); } catch (e) { return reject(e); }
+        var store = tx.objectStore(LIB_STORE);
+        list.forEach(function (e) {
+          try {
+            store.put(e);
+          } catch (err) {
+            /* 폴더 핸들처럼 구조화 복제가 안 되는 값이 있으면 색인 자체는 남긴다 */
+            var slim = Object.assign({}, e);
+            delete slim.handle;
+            try { store.put(slim); } catch (err2) { /* 그래도 안 되면 건너뜀 */ }
+          }
+        });
+        tx.oncomplete = function () { resolve(list.length); };
+        tx.onerror = function () { reject(tx.error || new Error('자료함 저장 실패')); };
+        tx.onabort = function () { reject(tx.error || new Error('자료함 저장 중단')); };
+      });
+    },
+
+    libDelete: function (id) {
+      var os = this._libStore('readwrite');
+      if (!os) {
+        return this.libAll().then(function (existing) {
+          var left = existing.filter(function (e) { return e.id !== id; });
+          try { window.localStorage.setItem('fd.' + LIB_STORE + '.entries', JSON.stringify(left)); } catch (e) { /* ignore */ }
+          return true;
+        });
+      }
+      return new Promise(function (resolve) {
+        var req = os.delete(id);
+        req.onsuccess = function () { resolve(true); };
+        req.onerror = function () { resolve(false); };
+      });
+    },
+
+    libClear: function () {
+      var os = this._libStore('readwrite');
+      if (!os) {
+        try { window.localStorage.removeItem('fd.' + LIB_STORE + '.entries'); } catch (e) { /* ignore */ }
+        return Promise.resolve(true);
+      }
+      return new Promise(function (resolve) {
+        var req = os.clear();
+        req.onsuccess = function () { resolve(true); };
+        req.onerror = function () { resolve(false); };
+      });
     },
 
     /* ───────────── settings (Google client id, tokens, panel state) ───────────── */

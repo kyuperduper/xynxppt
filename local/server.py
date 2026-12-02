@@ -11,6 +11,12 @@ Endpoints
     GET  /health     {"ok": true, ...}
     GET  /           short usage page
 
+슬라이드 자료함 (--library-dir 폴더):
+    POST /library/scan   폴더를 다시 스캔  → {"ok": true, "count": N, "items": [...]}
+    GET  /library/search?q=&tag=&table=1&chart=1
+    POST /library/slide  {"file": "a.pptx", "index": 0} → 그 슬라이드의 문서 JSON
+    (세 라우트 모두 X-Xynx-Token 브리지 토큰과 허용된 출처를 요구합니다)
+
 MCP clients that speak "Streamable HTTP" accept a plain application/json reply
 to POST, which is what this server returns. Server-Sent Events are not used.
 
@@ -19,8 +25,10 @@ Register (Claude Code):
         --header "X-Xynx-Token: <기동 시 콘솔에 출력된 토큰>"
 
 Access control:
-    · 쓰기/실행(POST /mcp, POST /open-pptx, DELETE)은 연결 토큰이 필요합니다.
+    · 쓰기/실행(POST /mcp, POST /open-pptx, POST /library/*, DELETE)과
+      폴더 목록을 읽는 GET /library/search 는 연결 토큰이 필요합니다.
       토큰은 기동할 때 콘솔에 출력되며, --token 또는 XYNX_BRIDGE_TOKEN 으로 고정할 수 있습니다.
+    · 자료함은 --library-dir(또는 XYNX_LIBRARY_DIR) 폴더 안의 .pptx 만 읽습니다.
     · 브라우저 CORS는 로컬 출처(http://localhost:*, http://127.0.0.1:*),
       https://kyuperduper.github.io, https://*.pages.dev, XYNX_ALLOWED_ORIGINS 만 허용합니다.
 
@@ -45,7 +53,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from deck import DeckStore  # noqa: E402
+from deck import DeckStore, DeckError  # noqa: E402
+from library import SlideLibrary  # noqa: E402
 from mcp_server import MCPServer, SERVER_NAME, SERVER_VERSION, TOOL_NAMES, build_store  # noqa: E402
 
 MAX_BODY = 8 * 1024 * 1024
@@ -209,7 +218,11 @@ class Handler(BaseHTTPRequestHandler):
                 "open_endpoint": "/open-pptx", "open_dir": self.server.open_dir,
                 "launch_disabled": self.server.no_launch, "platform": sys.platform,
                 "token_required": bool(getattr(self.server, "token", "")),
+                "library": self.server.library.info() if self.server.library else None,
             })
+            return
+        if path.startswith("/library/"):
+            self._handle_library_get(path)
             return
         if path in ("/", "/index.html"):
             self._text(200, (
@@ -250,6 +263,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/open-pptx":
             self._handle_open_pptx()
             return
+        if path == "/library/scan":
+            self._handle_library_scan()
+            return
+        if path == "/library/slide":
+            self._handle_library_slide()
+            return
+        if path.startswith("/library/"):
+            self._json(404, {"ok": False, "error": "not found — /library/scan · /library/search · /library/slide"})
+            return
         if path != "/mcp":
             self._json(404, {"error": "not found — POST /mcp"})
             return
@@ -281,6 +303,93 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         self._json(200, response)
+
+    # -- slide library bridge -------------------------------------------
+    def _library_or_404(self):
+        lib = getattr(self.server, "library", None)
+        if not lib or not lib.enabled:
+            self._json(409, {"ok": False,
+                             "error": "자료함 폴더가 없습니다 — python3 local/server.py --library-dir <폴더> 로 실행하세요"})
+            return None
+        return lib
+
+    def _handle_library_get(self, path: str) -> None:
+        """GET /library/search — 폴더 목록을 읽으므로 토큰이 필요하다."""
+        if not self._origin_ok():
+            self._json(403, {"ok": False, "error": "허용되지 않은 출처입니다"})
+            return
+        if not self._token_ok():
+            self._json(401, {"ok": False, "error": "브리지 연결 토큰이 필요합니다 (X-Xynx-Token)"})
+            return
+        lib = self._library_or_404()
+        if not lib:
+            return
+        if path.rstrip("/") not in ("/library/search", "/library"):
+            self._json(404, {"ok": False, "error": "not found — GET /library/search"})
+            return
+        parsed = urllib.parse.urlsplit(self.path)
+        params = urllib.parse.parse_qs(parsed.query)
+        def one(name: str) -> str:
+            return (params.get(name) or [""])[0]
+        flag = lambda name: one(name).lower() in ("1", "true", "yes", "on")
+        try:
+            items = lib.search(one("q"), one("tag"), flag("table"), flag("chart"))
+        except Exception as exc:  # noqa: BLE001 — 색인 오류는 응답으로 알린다
+            self._json(500, {"ok": False, "error": f"색인 실패: {exc}"})
+            return
+        self._json(200, {
+            "ok": True, "dir": lib.directory, "count": len(items),
+            "groups": len(lib.groups(items)), "items": items,
+        })
+
+    def _handle_library_scan(self) -> None:
+        lib = self._library_or_404()
+        if not lib:
+            return
+        try:
+            items = lib.scan(force=True)
+        except Exception as exc:  # noqa: BLE001
+            self._json(500, {"ok": False, "error": f"스캔 실패: {exc}"})
+            return
+        self._json(200, {
+            "ok": True, "dir": lib.directory, "count": len(items),
+            "groups": len(lib.groups(items)), "items": items,
+            "files": lib.info()["files"],
+        })
+
+    def _handle_library_slide(self) -> None:
+        lib = self._library_or_404()
+        if not lib:
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_BODY:
+            self._json(400, {"ok": False, "error": "빈 요청입니다 — {file, index} JSON 이 필요합니다"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._json(400, {"ok": False, "error": f"JSON 파싱 실패: {exc}"})
+            return
+        if not isinstance(payload, dict):
+            self._json(400, {"ok": False, "error": "JSON 객체가 필요합니다"})
+            return
+        rel = payload.get("file") or payload.get("sourceFile") or payload.get("path") or ""
+        try:
+            index = int(payload.get("index", payload.get("slideIndex", 0)) or 0)
+        except (TypeError, ValueError):
+            index = 0
+        try:
+            result = lib.slide(str(rel), index)
+        except DeckError as exc:
+            self._json(400, {"ok": False, "error": str(exc)})
+            return
+        except Exception as exc:  # noqa: BLE001
+            self._json(500, {"ok": False, "error": f"슬라이드를 읽지 못했습니다: {exc}"})
+            return
+        self._json(200, result)
 
     # -- PowerPoint bridge ----------------------------------------------
     def _handle_open_pptx(self) -> None:
@@ -363,10 +472,12 @@ class MCPServerHTTP(ThreadingHTTPServer):
     request_queue_size = 128
 
     def __init__(self, addr, handler_cls, store: DeckStore, open_dir: str = "", no_launch: bool = False,
-                 token: str | None = None):
+                 token: str | None = None, library_dir: str | None = None):
         super().__init__(addr, handler_cls)
         self.store = store
         self.mcp = MCPServer(store)
+        lib_dir = library_dir if library_dir is not None else os.environ.get("XYNX_LIBRARY_DIR", "")
+        self.library = SlideLibrary(lib_dir or "")
         self.open_dir = open_dir or os.path.join(store.root, "opened")
         self.no_launch = bool(no_launch) or launch_disabled()
         self.token = (token if token is not None else os.environ.get("XYNX_BRIDGE_TOKEN", "")).strip()
@@ -384,19 +495,24 @@ def main(argv=None) -> int:
     ap.add_argument("--open-dir", default="", help="PowerPoint로 넘길 .pptx 저장 폴더 (기본 <root>/opened)")
     ap.add_argument("--no-launch", action="store_true", help="저장만 하고 앱은 실행하지 않음 (테스트·헤드리스)")
     ap.add_argument("--token", default=None, help="브리지 연결 토큰 (기본: XYNX_BRIDGE_TOKEN 또는 임의 생성 후 출력)")
+    ap.add_argument("--library-dir", default=None,
+                    help="슬라이드 자료함으로 색인할 폴더 (기본: XYNX_LIBRARY_DIR, 없으면 사용 안 함)")
     ap.add_argument("--version", action="version", version=f"xynxppt-mcp {SERVER_VERSION}")
     args = ap.parse_args(argv)
 
     store = build_store(args)
     os.makedirs(store.root, exist_ok=True)
     open_dir = args.open_dir or os.path.join(store.root, "opened")
-    httpd = MCPServerHTTP((args.host, args.port), Handler, store, open_dir, args.no_launch, args.token)
+    httpd = MCPServerHTTP((args.host, args.port), Handler, store, open_dir, args.no_launch, args.token,
+                          args.library_dir)
     host, port = httpd.server_address[:2]
     print(f"XynxPPT MCP {SERVER_VERSION} → http://{host}:{port}/mcp", flush=True)
     print(f"  root: {store.root}", flush=True)
     print(f"  deck: {store.default_path}", flush=True)
     print(f"  open: POST /open-pptx → {open_dir}" + ("  (launch off)" if httpd.no_launch else ""),
           flush=True)
+    if httpd.library.enabled:
+        print(f"  library: {httpd.library.directory}  (POST /library/scan · GET /library/search)", flush=True)
     print(f"  token: {httpd.token}", flush=True)
     print("         웹 앱의 'PowerPoint 앱으로 열기' 창에 이 토큰을 붙여넣으세요 (헤더 X-Xynx-Token).", flush=True)
     print(f"  origins: {', '.join(DEFAULT_ALLOWED_ORIGINS + tuple(extra_allowed_origins()))}"

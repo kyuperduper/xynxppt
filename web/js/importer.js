@@ -18,6 +18,54 @@
     yellow: '#FFFF00', gray: '#808080', grey: '#808080', orange: '#FFA500', purple: '#800080'
   };
 
+  /* ─────────────────────────── import report ───────────────────────────
+   * 불러오면서 단순화·근사한 것과 건너뛴 개체를 슬라이드별로 모읍니다.
+   * 사용자는 배너 → 보고서에서 무엇이 바뀌었는지 확인하고 그 슬라이드로 바로 갈 수 있습니다. */
+  var REPORT_LABEL = { simplified: '단순화', skipped: '건너뜀', approximated: '근사' };
+
+  function newReport(name) {
+    return {
+      name: name || '', at: new Date().toISOString(),
+      slides: [], counts: { simplified: 0, skipped: 0, approximated: 0 }
+    };
+  }
+
+  function reportEntry(ctx) {
+    if (!ctx.repCur) {
+      ctx.repCur = { index: ctx.rep.slides.length, slideId: null, slideName: '', items: [] };
+      ctx.rep.slides.push(ctx.repCur);
+    }
+    return ctx.repCur;
+  }
+
+  function report(ctx, kind, reason, detail, name, elId) {
+    if (!ctx || !ctx.rep) return;
+    var entry = reportEntry(ctx);
+    entry.items.push({
+      kind: kind, label: REPORT_LABEL[kind] || kind,
+      reason: reason, detail: detail || '',
+      elementName: name || '', elementId: elId || null
+    });
+    ctx.rep.counts[kind] = (ctx.rep.counts[kind] || 0) + 1;
+  }
+
+  function finalizeReport(ctx, doc) {
+    var rep = ctx.rep || newReport();
+    rep.slides = rep.slides.filter(function (s) { return s.items.length; });
+    rep.slides.forEach(function (s) { s.slideName = s.slideName || ('슬라이드 ' + (s.index + 1)); });
+    rep.importedSlides = doc ? doc.slides.length : 0;
+    rep.slidesWithIssues = rep.slides.length;
+    rep.totalItems = rep.counts.simplified + rep.counts.skipped + rep.counts.approximated;
+    return rep;
+  }
+
+  /* 이 파일에서 그대로 살릴 수 있는 도형 모양 */
+  var KNOWN_PRESETS = {
+    rect: 1, roundRect: 1, ellipse: 1, circle: 1, donut: 1, blockArc: 1,
+    triangle: 1, rtTriangle: 1, diamond: 1, star4: 1, star5: 1, star: 1,
+    pentagon: 1, hexagon: 1
+  };
+
   /* ─────────────────────────── XML helpers ─────────────────────────── */
 
   function parseXml(text) {
@@ -138,8 +186,9 @@
   }
 
   function parseFill(spPr, ctx) {
-    var out = { fill: null, fillType: 'solid', gradient: null, opacity: 1 };
+    var out = { fill: null, fillType: 'solid', gradient: null, opacity: 1, stops: 0, unsupportedFill: false };
     if (!spPr) return out;
+    if (kid(spPr, 'pattFill') || kid(spPr, 'blipFill')) out.unsupportedFill = true;
     var solid = kid(spPr, 'solidFill');
     if (solid) {
       var c = solidColor(solid, ctx);
@@ -153,6 +202,7 @@
       }).filter(function (s) { return !!s.color; });
       if (stops.length) {
         stops.sort(function (a, b) { return a.pos - b.pos; });
+        out.stops = stops.length;
         out.fillType = 'gradient';
         out.fill = null;
         out.gradient = {
@@ -281,12 +331,36 @@
       linePct: linePct,
       linePts: linePts,
       letterSpacing: at(rPr, 'spc') != null ? FD.round(num(at(rPr, 'spc')) / 100 * 4 / 3, 2) : null,
-      fontFamily: (function () {
+      fontFamily: (function () { return faceOf(rPr, ctx); })(),
+      themeFont: (function () {
         var latin = rPr && kid(rPr, 'latin');
         var face = latin ? at(latin, 'typeface') : null;
-        return face && face !== '+mn-lt' && face !== '+mj-lt' ? face : null;
+        return !!face && /^\+m[jn]-/.test(face) && !faceOf(rPr, ctx);
       })()
     };
+  }
+
+  /* +mn-lt / +mj-lt → 테마에 실제로 적힌 글꼴 이름 (있으면) */
+  function faceOf(rPr, ctx) {
+    var latin = rPr && kid(rPr, 'latin');
+    var face = latin ? at(latin, 'typeface') : null;
+    if (!face) return null;
+    var fonts = (ctx && ctx.themeFonts) || {};
+    if (face === '+mn-lt') return fonts.minor || null;
+    if (face === '+mj-lt') return fonts.major || null;
+    return face;
+  }
+
+  /* 한 문단 안에서 글자 서식이 섞여 있는지 — 우리는 첫 서식으로 그립니다 */
+  function mixedRuns(p, ctx) {
+    var runs = kids(p, 'r');
+    if (runs.length < 2) return false;
+    var sig = runs.map(function (r) {
+      var rp = kid(r, 'rPr');
+      var sf = rp && kid(rp, 'solidFill');
+      return [at(rp, 'sz'), at(rp, 'b'), at(rp, 'i'), sf ? colorOf(sf, ctx) : ''].join('|');
+    });
+    return sig.some(function (s) { return s !== sig[0]; });
   }
 
   function paragraphText(p) {
@@ -311,11 +385,13 @@
     var styles = [];
     var lines = [];
     var bullets = 0;
+    var mixed = false;
     paras.forEach(function (p) {
       var st = paragraphStyle(p, ctx);
       lines.push(paragraphText(p));
       styles.push(st);
       if (st.bullet) bullets++;
+      if (!mixed && mixedRuns(p, ctx)) mixed = true;
     });
     /* the run that actually carries text decides the box style */
     var style = null;
@@ -343,7 +419,9 @@
       lineHeight: lineHeight,
       letterSpacing: style.letterSpacing || 0,
       bullet: bullets > 0,
-      fontFamily: style.fontFamily || null
+      fontFamily: style.fontFamily || null,
+      mixedRuns: mixed,
+      themeFont: !!style.themeFont
     };
   }
 
@@ -548,7 +626,12 @@
     var xf = xfrmOf(spPr);
     var ph = placeholderOf(sp);
     if (!xf && ph) xf = placeholderXfrm(ctx, slidePath, ph);
-    if (!xf) return;
+    if (!xf) {
+      report(ctx, 'skipped', '도형의 위치(xfrm)를 찾지 못해 건너뛰었습니다',
+        ph ? ('자리표시자 ' + (ph.type || '') + (ph.idx != null ? ' idx=' + ph.idx : '')) : 'xfrm 없음',
+        shapeName(sp, ''));
+      return;
+    }
     var geom = spPr && kid(spPr, 'prstGeom');
     var prst = geom ? at(geom, 'prst') : null;
     var custGeom = spPr && kid(spPr, 'custGeom');
@@ -624,15 +707,43 @@
     }
     el.name = name || FD.defaultName(el);
     out.push(el);
+
+    /* 무엇이 원본과 달라졌는지 — 슬라이드별 보고서에 남긴다 */
+    var issues = [];
+    if (custGeom) issues.push(['simplified', '자유형(custom geometry) 도형을 사각형으로 단순화했습니다', 'custGeom']);
+    else if (prst && !KNOWN_PRESETS[prst] && !isLinePreset(prst)) {
+      issues.push(['simplified', '도형 모양을 사각형으로 단순화했습니다', 'prst=' + prst]);
+    }
+    if (fill.unsupportedFill) issues.push(['approximated', '그림·패턴 채우기를 단색(또는 없음)으로 근사했습니다', 'pattFill/blipFill']);
+    if (fill.stops > 2) issues.push(['approximated', '그라데이션을 2색으로 근사했습니다', fill.stops + '색 → 2색']);
+    if (style && hasText && style.mixedRuns) {
+      issues.push(['approximated', '한 문단 안의 서로 다른 글자 서식을 첫 서식으로 근사했습니다', '혼합 런']);
+    }
+    if (style && hasText && style.themeFont) {
+      issues.push(['approximated', '테마 글꼴을 기본 글꼴로 근사했습니다', '+mn-lt / +mj-lt']);
+    }
+    issues.forEach(function (it) { report(ctx, it[0], it[1], it[2], el.name, el.id); });
   }
 
   function parsePic(pic, tx, ctx, slidePath, out) {
+    var media = first(pic, 'videoFile') || first(pic, 'audioFile') || first(pic, 'audioCd') || first(pic, 'wavAudioFile');
+    if (media) {
+      report(ctx, 'skipped', '동영상·오디오는 가져오지 않습니다', ln(media), shapeName(pic, '') || '미디어');
+      return;
+    }
     var spPr = kid(pic, 'spPr');
     var xf = xfrmOf(spPr);
-    if (!xf) return;
+    if (!xf) {
+      report(ctx, 'skipped', '그림의 위치(xfrm)를 찾지 못해 건너뛰었습니다', 'xfrm 없음', shapeName(pic, ''));
+      return;
+    }
     var blip = first(pic, 'blip');
     var src = blip ? picSrc(blip, readRels(ctx.zip, slidePath, ctx), slidePath, ctx) : null;
-    if (!src) return;
+    if (!src) {
+      report(ctx, 'skipped', '그림 파일을 읽지 못해 건너뛰었습니다 (연결된 외부 이미지이거나 14MB 초과)',
+        blip ? (rid(blip) || 'blip') : 'blip 없음', shapeName(pic, ''));
+      return;
+    }
     var abs = applyTx(tx, xf.x, xf.y);
     var el = buildElement('image', {
       name: undefined,
@@ -660,7 +771,7 @@
     if (!rows || !cols) return;
 
     var cells = [];
-    var firstFill = null, firstBold = false, firstSize = 0;
+    var firstFill = null, firstBold = false, firstSize = 0, merged = false;
     trs.forEach(function (tr, r) {
       var row = [];
       var tcs = kids(tr, 'tc');
@@ -686,6 +797,12 @@
               if (r === 0 && !firstFill) firstFill = cell.fill;
             }
           }
+          /* 병합 셀: a:tc 의 gridSpan/rowSpan/hMerge/vMerge 속성 (또는 tcPr 안) */
+          if (at(tc, 'gridSpan') || at(tc, 'rowSpan') || at(tc, 'hMerge') || at(tc, 'vMerge') ||
+              first(tcPr || tc, 'gridSpan') || first(tcPr || tc, 'rowSpan') ||
+              first(tcPr || tc, 'hMerge') || first(tcPr || tc, 'vMerge')) {
+            merged = true;
+          }
         }
         row.push(cell);
       }
@@ -707,6 +824,9 @@
     });
     el.name = shapeName(frame, '') || ('표 ' + rows + '×' + cols);
     out.push(el);
+    if (merged) {
+      report(ctx, 'approximated', '병합된 셀을 같은 크기의 일반 셀로 근사했습니다', 'gridSpan/rowSpan', el.name, el.id);
+    }
     return el;
   }
 
@@ -745,7 +865,10 @@
     if (titleNode) {
       title = desc(titleNode, 't').map(function (t) { return t.textContent || ''; }).join('');
     }
-    return { kind: found.kind, labels: labels, values: values, seriesName: seriesName, title: title };
+    return {
+      kind: found.kind, labels: labels, values: values, seriesName: seriesName, title: title,
+      seriesCount: sers.length
+    };
   }
 
   function parseChartFrame(frame, tx, ctx, slidePath, out) {
@@ -763,7 +886,11 @@
     var root;
     try { root = parseXml(text); } catch (e) { return; }
     var series = chartSeries(root);
-    if (!series || !series.values.length) return;
+    if (!series || !series.values.length) {
+      report(ctx, 'skipped', '차트 종류·데이터를 읽지 못해 건너뛰었습니다',
+        series ? '값 캐시 없음' : '지원하지 않는 차트 종류', shapeName(frame, '') || '차트');
+      return;
+    }
     var abs = applyTx(tx, xf.x, xf.y);
     var el = buildElement('chart', {
       x: px(abs.x, ctx),
@@ -779,6 +906,9 @@
     });
     el.name = shapeName(frame, '') || FD.defaultName(el);
     out.push(el);
+    if (series.seriesCount > 1) {
+      report(ctx, 'approximated', '여러 시리즈 중 첫 시리즈만 가져왔습니다', series.seriesCount + '개 시리즈 → 1개', el.name, el.id);
+    }
   }
 
   function parseGroup(grp, tx, ctx, slidePath, out) {
@@ -838,6 +968,9 @@
     out.push(el);
   }
 
+  /* spTree 의 메타 노드 — 개체가 아니므로 조용히 지나간다 */
+  var SILENT_NODES = { nvGrpSpPr: 1, grpSpPr: 1, extLst: 1, txBody: 1, style: 1 };
+
   function walkNode(node, tx, ctx, slidePath, out) {
     var name = ln(node);
     if (name === 'sp') parseShape(node, tx, ctx, slidePath, out);
@@ -845,8 +978,18 @@
     else if (name === 'graphicFrame') {
       if (first(node, 'tbl')) parseTableFrame(node, tx, ctx, slidePath, out);
       else if (first(node, 'chart')) parseChartFrame(node, tx, ctx, slidePath, out);
+      else if (first(node, 'relIds') || first(node, 'dgm')) {
+        report(ctx, 'skipped', 'SmartArt 다이어그램은 지원하지 않아 건너뛰었습니다', 'dgm/SmartArt', shapeName(node, '') || 'SmartArt');
+      } else {
+        report(ctx, 'skipped', '지원하지 않는 개체를 건너뛰었습니다', name + (first(node, 'oleObj') ? ' (OLE 개체)' : ''), shapeName(node, ''));
+      }
     } else if (name === 'grpSp') parseGroup(node, tx, ctx, slidePath, out);
     else if (name === 'cxnSp') parseConnector(node, tx, ctx, slidePath, out);
+    else if (name === 'AlternateContent') {
+      report(ctx, 'skipped', '호환 개체(AlternateContent)는 가져오지 않습니다', 'mc:AlternateContent');
+    } else if (!SILENT_NODES[name]) {
+      report(ctx, 'skipped', '지원하지 않는 개체를 건너뛰었습니다', name);
+    }
   }
 
   function parseBackground(root, ctx) {
@@ -885,6 +1028,19 @@
       if (text.trim()) bodies.push(text);
     });
     return bodies.join('\n\n');
+  }
+
+  function themeFonts(root) {
+    var out = {};
+    var scheme = first(root, 'fontScheme');
+    if (!scheme) return out;
+    var minor = kid(scheme, 'minorFont');
+    var major = kid(scheme, 'majorFont');
+    var ml = minor && kid(minor, 'latin');
+    var jl = major && kid(major, 'latin');
+    if (ml && at(ml, 'typeface')) out.minor = at(ml, 'typeface');
+    if (jl && at(jl, 'typeface')) out.major = at(jl, 'typeface');
+    return out;
   }
 
   function themeColors(root) {
@@ -983,6 +1139,13 @@
         notes: '',
         transition: 'none'
       };
+      /* 이 슬라이드에서 보고할 것들 */
+      ctx.repCur = { index: doc.slides.length, slideId: slide.id, slideName: slide.name, items: [] };
+      ctx.rep.slides.push(ctx.repCur);
+      var bgNode = first(root, 'bg');
+      if (bgNode && first(bgNode, 'gradFill')) {
+        report(ctx, 'approximated', '배경 그라데이션을 첫 색으로 근사했습니다', 'bg gradFill');
+      }
       var spTree = first(root, 'spTree');
       if (spTree) {
         kids(spTree).forEach(function (node) {
@@ -1041,10 +1204,14 @@
       return zip.file(p).async('string').then(function (t) { raw[p] = t; }, function () {});
     });
     return Promise.all(jobs).then(function () {
-      var ctx = { zip: zip, raw: raw, relsCache: {}, media: {}, theme: {}, title: '' };
+      var ctx = { zip: zip, raw: raw, relsCache: {}, media: {}, theme: {}, themeFonts: {}, title: '', rep: newReport(name), repCur: null };
       var themePath = Object.keys(raw).filter(function (p) { return /^ppt\/theme\/theme\d+\.xml$/.test(p); }).sort()[0];
       if (themePath) {
-        try { ctx.theme = themeColors(parseXml(raw[themePath])); } catch (e) { ctx.theme = {}; }
+        try {
+          var themeRoot = parseXml(raw[themePath]);
+          ctx.theme = themeColors(themeRoot);
+          ctx.themeFonts = themeFonts(themeRoot);
+        } catch (e) { ctx.theme = {}; ctx.themeFonts = {}; }
       }
       var core = raw['docProps/core.xml'];
       if (core) {
@@ -1073,7 +1240,8 @@
         var presRels = readRels(zip, 'ppt/presentation.xml', ctx);
         var doc = buildDoc(ctx, pres, presRels, name);
         if (!doc.slides.length) throw new Error('슬라이드를 찾지 못했습니다');
-        return { doc: FD.model.normalize(doc), stats: countsOf(doc) };
+        var report = finalizeReport(ctx, doc);
+        return { doc: FD.model.normalize(doc), stats: countsOf(doc), report: report };
       });
     }, function () {
       throw new Error('.pptx(zip) 파일을 열 수 없습니다 — 파일이 손상되었을 수 있어요');
@@ -1108,7 +1276,7 @@
       }, last ? last.id : null);
       FD.model.saveNow();
       FD.view.render();
-      return { doc: FD.model.doc, added: made.length };
+      return { doc: FD.model.doc, added: made.length, made: made };
     }
     FD.model.tx(function () {
       FD.model.doc = doc;
@@ -1121,7 +1289,28 @@
     FD.model.saveNow();
     FD.bus.emit('doc');
     FD.bus.emit('slide');
-    return { doc: doc, added: doc.slides.length };
+    /* 새 보고서는 publishReport 가 띄운다 — 지난 배너만 먼저 내린다 */
+    if (FD.report) FD.report.hideBanner();
+    return { doc: doc, added: doc.slides.length, made: doc.slides.map(function (s) { return s.id; }) };
+  }
+
+  /* 보고서의 슬라이드 번호를 이 덱 안의 실제 위치·id 로 바꿔 준다 */
+  function attachReportTargets(report, applied, mode) {
+    if (!report) return null;
+    var out = FD.clone(report);
+    (out.slides || []).forEach(function (entry) {
+      var target = null;
+      if (mode === 'merge' && applied && applied.made) target = applied.made[entry.index] || null;
+      else if (applied && applied.doc && applied.doc.slides) target = (applied.doc.slides[entry.index] || {}).id || null;
+      entry.targetSlideId = target;
+      var at = target ? FD.model.indexOfSlide(target) : -1;
+      entry.deckIndex = at >= 0 ? at : entry.index;
+      var slide = target ? FD.model.slide(target) : null;
+      if (slide && slide.name) entry.slideName = slide.name;
+    });
+    out.mode = mode;
+    out.at = new Date().toISOString();
+    return out;
   }
 
   var importer = {
@@ -1162,21 +1351,34 @@
         } else {
           FD.toast(file.name + ' · ' + statsLine(res.stats));
         }
-        return { kind: 'pptx', mode: mode, doc: res.doc, stats: res.stats, added: applied.added };
+        var report = publishReport(res, applied, mode, file.name);
+        return { kind: 'pptx', mode: mode, doc: res.doc, stats: res.stats, added: applied.added, report: report };
       });
     },
 
     /* used by tests / automation */
     importBase64AndApply: function (b64, name) {
       return this.importBase64(b64, name).then(function (res) {
-        applyDoc(res.doc);
+        var applied = applyDoc(res.doc);
+        res.report = publishReport(res, applied, 'replace', name) || res.report;
         return res;
       });
     },
     applyDoc: applyDoc,
     statsLine: statsLine,
-    countsOf: countsOf
+    countsOf: countsOf,
+    lastReport: null
   };
+
+  /* 보고서를 앱에 알리고(배너) 마지막 보고서로 보관한다 */
+  function publishReport(res, applied, mode, name) {
+    if (!res || !res.report) return null;
+    var report = attachReportTargets(res.report, applied, mode);
+    if (name) report.name = name;
+    importer.lastReport = report;
+    if (FD.report) FD.report.show(report);
+    return report;
+  }
 
   FD.importer = importer;
 })(window.FD);

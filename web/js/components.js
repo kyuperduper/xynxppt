@@ -4,6 +4,67 @@
 
   var VISUAL_KEYS = ['fill', 'fillType', 'gradient', 'stroke', 'strokeWidth', 'radius', 'clipContent', 'shadow'];
 
+  /* 인스턴스에서 개별로 바꿀 수 있는 속성 — 여기 없는 값(위치·크기)은 인스턴스 몫이다 */
+  var OVERRIDE_KEYS = [
+    'text', 'fill', 'fillType', 'gradient', 'stroke', 'strokeWidth', 'radius', 'opacity',
+    'color', 'fontFamily', 'fontSize', 'fontWeight', 'align', 'valign', 'lineHeight',
+    'letterSpacing', 'bullet', 'src',
+    'chartType', 'chartTitle', 'labels', 'values', 'seriesName', 'showLegend',
+    'cells', 'rows', 'cols', 'headerRow', 'headerFill', 'headerColor'
+  ];
+  /* 크기가 바뀌면 함께 스케일되는 값 — 반올림 오차는 수정으로 보지 않는다 */
+  var SCALE_TOLERANCE = { fontSize: 0.7, letterSpacing: 0.3, radius: 0.7 };
+
+  function ensureChildIds(el) {
+    if (!el) return el;
+    if (!el.childId) el.childId = FD.uid('ch_');
+    (el.children || []).forEach(ensureChildIds);
+    return el;
+  }
+
+  /* 안정적인 childId 로 자식 트리를 평탄하게 — 중첩 그룹 포함 */
+  function flatChildren(children, out) {
+    out = out || [];
+    (children || []).forEach(function (c) {
+      out.push(c);
+      if (c.children && c.children.length) flatChildren(c.children, out);
+    });
+    return out;
+  }
+
+  function pickProps(el) {
+    var out = {};
+    if (!el) return out;
+    OVERRIDE_KEYS.forEach(function (k) {
+      if (el[k] !== undefined) out[k] = FD.clone(el[k]);
+    });
+    return out;
+  }
+
+  function sameValue(a, b, key) {
+    var tol = SCALE_TOLERANCE[key];
+    if (tol != null && typeof a === 'number' && typeof b === 'number') {
+      return Math.abs(a - b) <= tol;
+    }
+    return JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
+  }
+
+  function applyOverride(el, ov) {
+    if (!el || !ov) return el;
+    Object.keys(ov).forEach(function (k) {
+      if (OVERRIDE_KEYS.indexOf(k) < 0) return;
+      el[k] = FD.clone(ov[k]);
+    });
+    return el;
+  }
+
+  function overrideCount(inst) {
+    var map = (inst && inst.overrides) || {};
+    var n = 0;
+    Object.keys(map).forEach(function (k) { n += Object.keys(map[k] || {}).length; });
+    return n;
+  }
+
   function list() {
     var doc = FD.model.doc;
     if (!doc.components) doc.components = [];
@@ -78,22 +139,161 @@
     isMaster: function (el) { return !!(el && el.isMaster && el.componentId); },
     isInstance: function (el) { return !!(el && el.type === 'instance' && el.componentId); },
 
-    /* rebuild one instance from its master, preserving the instance's own size/position */
-    syncInstance: function (inst, master) {
+    /* master → instance content: children in instance-local coordinates + the master's own visual */
+    buildContent: function (master, inst) {
+      ensureChildIds(master);
       var t = contentFor(master);
-      inst.syncW = t.w;
-      inst.syncH = t.h;
-      inst.self = t.self;
-      if (!inst.w) inst.w = t.w;
-      if (!inst.h) inst.h = t.h;
-      var sx = t.w ? inst.w / t.w : 1;
-      var sy = t.h ? inst.h / t.h : 1;
+      var sx = t.w ? (inst && inst.w ? inst.w : t.w) / t.w : 1;
+      var sy = t.h ? (inst && inst.h ? inst.h : t.h) / t.h : 1;
       var kids = FD.clone(t.children);
       kids.forEach(function (k) { FD.reid(k); });       /* instance copies get their own ids */
-      inst.children = scaleTree(kids, sx, sy);
+      scaleTree(kids, sx, sy);
+      /* 같은 childId 면 지난번 요소 id 를 이어 쓴다 — 편집 중 노드와 선택이 흔들리지 않게 */
+      var prev = {};
+      flatChildren(inst && inst.children).forEach(function (k) {
+        if (k.childId) prev[k.childId] = k.id;
+      });
+      var applyPrev = function (k) {
+        if (k.childId && prev[k.childId]) k.id = prev[k.childId];
+        (k.children || []).forEach(applyPrev);
+      };
+      kids.forEach(applyPrev);
+      return { w: t.w, h: t.h, self: t.self ? FD.clone(t.self) : null, kids: kids };
+    },
+
+    /* rebuild one instance from its master, preserving the instance's own size/position,
+       and re-apply the properties this instance overrides */
+    syncInstance: function (inst, master) {
+      var built = this.buildContent(master, inst);
+      inst.syncW = built.w;
+      inst.syncH = built.h;
+      inst.self = built.self;
+      if (!inst.w) inst.w = built.w;
+      if (!inst.h) inst.h = built.h;
       inst.masterName = master.name || '';
+
+      /* baseline(마스터 그대로의 값)를 남겨 두면 다음 커밋에서 '이 인스턴스만 고친 값'을 가려낼 수 있다 */
+      var base = {};
+      flatChildren(built.kids).forEach(function (k) {
+        if (k.childId) base[k.childId] = pickProps(k);
+      });
+      if (built.self) base['@self'] = pickProps(built.self);
+      inst.base = base;
+
+      var ov = inst.overrides || {};
+      var known = {};
+      flatChildren(built.kids).forEach(function (k) {
+        if (!k.childId) return;
+        known[k.childId] = true;
+        if (ov[k.childId]) applyOverride(k, ov[k.childId]);
+      });
+      if (built.self && ov['@self']) applyOverride(built.self, ov['@self']);
+
+      /* 마스터에서 사라진 자식의 오버라이드는 정리한다 */
+      var cleaned = {};
+      Object.keys(ov).forEach(function (id) {
+        if (id === '@self' ? !!built.self : known[id]) cleaned[id] = ov[id];
+      });
+      inst.overrides = cleaned;
+      inst.children = built.kids;
       return inst;
     },
+
+    /* 이 인스턴스에서만 바뀐 속성을 overrides 로 뽑아낸다 (커밋 때마다 syncAll 이 호출) */
+    captureOverrides: function (inst) {
+      if (!inst || inst.type !== 'instance') return inst;
+      var base = inst.base;
+      if (!base) return inst;
+      var map = FD.clone(inst.overrides || {});
+      var sx = inst.syncW ? (inst.w || inst.syncW) / inst.syncW : 1;
+      var sy = inst.syncH ? (inst.h || inst.syncH) / inst.syncH : 1;
+      var factor = Math.min(sx || 1, sy || 1);
+
+      var seen = {};
+      flatChildren(inst.children).forEach(function (k) {
+        var b = k.childId ? base[k.childId] : null;
+        if (!b) return;
+        seen[k.childId] = true;
+        var ov = map[k.childId] || {};
+        OVERRIDE_KEYS.forEach(function (key) {
+          if (k[key] === undefined) return;
+          var bv = b[key];
+          if (typeof bv === 'number' && SCALE_TOLERANCE[key] != null) bv = FD.round(bv * factor, 2);
+          if (sameValue(k[key], bv, key)) delete ov[key];
+          else ov[key] = FD.clone(k[key]);
+        });
+        if (Object.keys(ov).length) map[k.childId] = ov; else delete map[k.childId];
+      });
+      /* 마스터에서 새로 생긴 자식은 아직 인스턴스에 없으니 오버라이드를 만들지 않는다 */
+      Object.keys(map).forEach(function (id) {
+        if (id !== '@self' && !seen[id] && base[id]) delete map[id];
+      });
+
+      var sb = base['@self'];
+      if (sb && inst.self) {
+        var so = map['@self'] || {};
+        OVERRIDE_KEYS.forEach(function (key) {
+          if (inst.self[key] === undefined) return;
+          if (sameValue(inst.self[key], sb[key], key)) delete so[key];
+          else so[key] = FD.clone(inst.self[key]);
+        });
+        if (Object.keys(so).length) map['@self'] = so; else delete map['@self'];
+      } else if (!sb) {
+        delete map['@self'];
+      }
+      inst.overrides = map;
+      return inst;
+    },
+
+    /* 인스펙터용: 이 인스턴스가 개별로 바꾼 속성의 자식 목록 */
+    overrideReport: function (inst) {
+      var out = [];
+      if (!inst || !inst.overrides) return out;
+      var names = {};
+      flatChildren(inst.children).forEach(function (k) {
+        if (k.childId) names[k.childId] = k.name || FD.defaultName(k);
+      });
+      Object.keys(inst.overrides).forEach(function (id) {
+        var ov = inst.overrides[id];
+        var keys = Object.keys(ov);
+        if (!keys.length) return;
+        out.push({ childId: id, name: id === '@self' ? '인스턴스 배경' : (names[id] || '자식'), keys: keys });
+      });
+      return out;
+    },
+
+    /* 한 속성(또는 자식 전체)을 마스터 기본값으로 되돌린다 */
+    resetOverrides: function (inst, childId, keys) {
+      if (!inst || !inst.overrides) return 0;
+      var ov = inst.overrides[childId];
+      if (!ov) return 0;
+      var n = 0;
+      (keys && keys.length ? keys : Object.keys(ov)).forEach(function (k) {
+        if (ov[k] !== undefined) { delete ov[k]; n++; }
+      });
+      if (!Object.keys(ov).length) delete inst.overrides[childId];
+      var master = this.masterForInstance(inst);
+      if (master) this.syncInstance(inst, master);
+      return n;
+    },
+
+    masterForInstance: function (inst) {
+      if (!inst || !inst.componentId) return null;
+      var loc = FD.model.locate((this.byId(inst.componentId) || {}).masterId);
+      return loc ? loc.el : null;
+    },
+
+    /* 인스턴스 안의 자식 하나를 childId 로 찾는다 (더블클릭 텍스트 편집용) */
+    childByChildId: function (inst, childId) {
+      var found = null;
+      flatChildren(inst && inst.children).forEach(function (k) {
+        if (!found && k.childId === childId) found = k;
+      });
+      return found;
+    },
+
+    overrideKeys: OVERRIDE_KEYS,
+    overrideCount: overrideCount,
 
     /* all instances follow their master — called on every model commit */
     syncAll: function () {
@@ -118,7 +318,8 @@
             if (el.type !== 'instance' || el.componentId !== comp.id) return;
             if (seen.indexOf(el) >= 0) return;
             seen.push(el);
-            comps.syncInstance(el, master);
+            comps.captureOverrides(el);      /* 개별 수정은 덮어쓰지 않는다 */
+            comps.syncInstance(el, master);   /* 마스터 디자인은 그대로 전파 */
             n++;
           });
         });
@@ -140,6 +341,7 @@
         var existing = this.byId(master.componentId);
         if (existing) return existing;
       }
+      ensureChildIds(master);        /* 자식마다 안정적인 childId — 인스턴스 오버라이드의 열쇠 */
       var comp = {
         id: FD.uid('cmp_'),
         name: master.name || FD.defaultName(master),
@@ -224,6 +426,9 @@
         }
         made.componentId = null;
         delete made.isMaster;
+        delete made.overrides;
+        delete made.base;
+        delete made.childId;
         slide.elements.splice(i, 1, made);
       });
       FD.state.selection = [made.id];

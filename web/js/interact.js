@@ -208,9 +208,18 @@
         /* locked: fall through to canvas behaviour */
       } else {
         var now = Date.now();
+        /* 컴포넌트 인스턴스: 더블클릭하면 그 자식의 텍스트를 그 자리에서 고친다 */
+        var editTarget = null;
+        if (el.type === 'instance' && FD.components) {
+          var childNode = t.closest ? t.closest('.el[data-child]') : null;
+          var childEl = childNode ? FD.components.childByChildId(el, childNode.dataset.child) : null;
+          if (childEl && childEl.type !== 'group' && FD.hasText(childEl)) {
+            editTarget = { el: childEl, node: childNode };
+          }
+        }
         /* pointer capture swallows native dblclick targeting, so detect it here.
            Editing waits for pointerup so a quick drag still wins. */
-        var editable = (el.type === 'table') || (FD.hasText(el) && el.type !== 'group');
+        var editable = (el.type === 'table') || (FD.hasText(el) && el.type !== 'group') || !!editTarget;
         var doubleTap = !!(lastTap && lastTap.id === elId && now - lastTap.t < 420 && editable && !el.locked);
         lastTap = doubleTap ? null : { id: elId, t: now };
         var already = node.classList.contains('sel');
@@ -227,7 +236,13 @@
         /* table cell selection */
         if (el.type === 'table') selectCellAt(el, e);
         startMove(e, node, el);
-        if (doubleTap && drag) drag.wantEdit = { el: el, point: clientToLocal(slideId, e.clientX, e.clientY) };
+        if (doubleTap && drag) {
+          drag.wantEdit = {
+            el: el, point: clientToLocal(slideId, e.clientX, e.clientY),
+            editEl: editTarget ? editTarget.el : el,
+            editNode: editTarget ? editTarget.node : null
+          };
+        }
         return;
       }
     }
@@ -711,10 +726,11 @@
     if (d.type === 'move') {
       if (!d.moved && d.wantEdit) {
         FD.model.commit();
-        var editNode = document.querySelector('.el[data-el="' + d.wantEdit.el.id + '"]');
+        var editEl = d.wantEdit.editEl || d.wantEdit.el;
+        var editNode = d.wantEdit.editNode || document.querySelector('.el[data-el="' + d.wantEdit.el.id + '"]');
         if (editNode) {
-          if (d.wantEdit.el.type === 'table') startCellEdit(d.wantEdit.el, editNode, d.wantEdit.point);
-          else startEditing(d.wantEdit.el, editNode);
+          if (editEl.type === 'table') startCellEdit(editEl, editNode, d.wantEdit.point);
+          else startEditing(editEl, editNode);
         }
         return;
       }
@@ -851,10 +867,20 @@
 
   /* ───────── double click ───────── */
   function onDblClick(e) {
+    if (editing) return;
     var node = outerElNode(e.target);
     if (!node) return;
     var loc = FD.model.locate(node.dataset.el);
     if (!loc) return;
+    if (loc.el.type === 'instance' && FD.components) {
+      var childNode = e.target.closest ? e.target.closest('.el[data-child]') : null;
+      var childEl = childNode ? FD.components.childByChildId(loc.el, childNode.dataset.child) : null;
+      if (childEl && childEl.type !== 'group' && FD.hasText(childEl)) {
+        FD.model.select([loc.el.id], loc.slide.id);
+        startEditing(childEl, childNode);
+      }
+      return;
+    }
     if (FD.hasText(loc.el) && loc.el.type !== 'group') {
       FD.model.select([loc.el.id], loc.slide.id);
       startEditing(loc.el, document.querySelector('.el[data-el="' + loc.el.id + '"]'));

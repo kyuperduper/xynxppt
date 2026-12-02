@@ -252,6 +252,13 @@
           openRecovery();
         });
       }
+      var reportBtn = menu.querySelector('[data-open-report]');
+      if (reportBtn) {
+        reportBtn.addEventListener('click', function () {
+          setOpen(false);
+          if (FD.report) FD.report.open();
+        });
+      }
     }
     var mergeInput = document.getElementById('file-merge-pptx');
     if (mergeInput) {
@@ -512,6 +519,13 @@
       if (lower === 'l') { e.preventDefault(); FD.actions.toggleLock(); return; }
       if (lower === 'h') { e.preventDefault(); FD.actions.toggleHidden(); return; }
       if (lower === 'c') { e.preventDefault(); FD.actions.copySlideImage(); return; }
+    }
+
+    /* Ctrl/Cmd + H — 덱 전체 찾기·바꾸기 */
+    if (meta && lower === 'h' && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      if (FD.findReplace) FD.findReplace.open();
+      return;
     }
 
     if (meta && (lower === 'g')) {
@@ -847,6 +861,9 @@
       FD.gdrive.init();
       FD.localBridge.init();
       FD.components.init();
+      if (FD.report) FD.report.init();
+      if (FD.findReplace) FD.findReplace.init();
+      if (FD.library) FD.library.init();
       bindLeftPanel();
       bindLayoutMenu();
       bindTopBar();
@@ -883,7 +900,7 @@
 
       /* expose a small API for automation / tests */
       window.FigDeck = {
-        version: '2.5.0',
+        version: '2.6.0',
         getDoc: function () { return FD.clone(FD.model.doc); },
         getState: function () {
           return {
@@ -1055,7 +1072,52 @@
           last: function () { return launch.last ? FD.clone(launch.last) : null; },
           deliver: function (files) { if (launch.deliver) launch.deliver(files); }
         },
-        present: { open: openPresent, close: closePresent, isOpen: function () { return present.open; } }
+        present: { open: openPresent, close: closePresent, isOpen: function () { return present.open; } },
+        report: {
+          last: function () { return FD.report && FD.report.last ? FD.clone(FD.report.last) : null; },
+          open: function () { if (FD.report) FD.report.open(); },
+          close: function () { if (FD.report) FD.report.close(); },
+          visible: function () {
+            var bar = document.getElementById('import-report-banner');
+            var modal = document.getElementById('import-report-modal');
+            return { banner: !!(bar && !bar.hidden), modal: !!(modal && !modal.hidden) };
+          },
+          goTo: function (slideIndex, itemIndex) {
+            var rep = FD.report && FD.report.last;
+            if (!rep || !rep.slides[slideIndex]) return false;
+            var entry = rep.slides[slideIndex];
+            FD.report.goTo(entry, entry.items[itemIndex || 0]);
+            return true;
+          }
+        },
+        find: {
+          open: function () { if (FD.findReplace) FD.findReplace.open(); },
+          close: function () { if (FD.findReplace) FD.findReplace.close(); },
+          search: function (q, opts) { return FD.findReplace.search(q, opts); },
+          results: function () { return FD.findReplace.results(); },
+          summary: function () { return FD.findReplace.summary(); },
+          replaceOne: function () { FD.findReplace.replaceOne(); },
+          replaceAll: function () { return FD.findReplace.replaceAll(); },
+          replaceText: function (q, r) {
+            FD.findReplace.search(q, { replace: r });
+            FD.findReplace.replaceAll();
+          }
+        },
+        library: {
+          open: function () { if (FD.library) FD.library.open(); },
+          close: function () { if (FD.library) FD.library.close(); },
+          scanFiles: function (files) { return FD.library ? FD.library.scanFiles(files) : Promise.resolve(null); },
+          scanDirectory: function (handle) { return FD.library ? FD.library.scanDirectory(handle) : Promise.resolve(null); },
+          search: function (q, filters) { return FD.library ? FD.library.search(q, filters) : Promise.resolve([]); },
+          all: function () { return FD.library ? FD.library.all() : Promise.resolve([]); },
+          insert: function (id, opts) { return FD.library ? FD.library.insert(id, opts) : Promise.resolve(null); },
+          setTag: function (id, tag) { return FD.library ? FD.library.setTag(id, tag) : Promise.resolve(null); },
+          clear: function () { return FD.library ? FD.library.clear() : Promise.resolve(false); },
+          updates: function () { return FD.library ? FD.library.checkUpdates() : Promise.resolve([]); },
+          checkUpdates: function () { return FD.library ? FD.library.checkUpdates() : Promise.resolve([]); },
+          groups: function () { return FD.library ? FD.library.groups() : Promise.resolve([]); },
+          status: function () { return FD.library ? FD.library.status() : null; }
+        }
       };
       document.body.dataset.ready = '1';
       if (FD.store.migrated) FD.toast('localStorage 문서를 IndexedDB로 옮겼어요');

@@ -123,6 +123,59 @@ def make_container_doc():
     }
 
 
+def make_override_doc():
+    """컴포넌트 마스터 + 인스턴스(overrides) — 웹과 Python 이 같은 결과를 내야 한다."""
+    kids = [
+        {"id": "el_c1", "childId": "ch_title", "type": "text", "name": "제목", "x": 20, "y": 20,
+         "w": 380, "h": 50, "text": "마스터 제목", "fontSize": 28, "color": "#101828"},
+        {"id": "el_c2", "childId": "ch_body", "type": "text", "name": "본문", "x": 20, "y": 90,
+         "w": 380, "h": 80, "text": "마스터 본문", "fontSize": 18, "color": "#4A5468"},
+    ]
+    inst_kids = [
+        {"id": "el_i1", "childId": "ch_title", "type": "text", "x": 20, "y": 20, "w": 380, "h": 50,
+         "text": "마스터 제목", "fontSize": 28, "color": "#101828"},
+        {"id": "el_i2", "childId": "ch_body", "type": "text", "x": 20, "y": 90, "w": 380, "h": 80,
+         "text": "마스터 본문", "fontSize": 18, "color": "#4A5468"},
+    ]
+    return {
+        "app": "figdeck", "version": 2, "title": "Override Parity",
+        "aspect": "16:9", "slideW": 1280, "slideH": 720,
+        "components": [{"id": "cmp_1", "name": "카드", "masterId": "el_master"}],
+        "slides": [{
+            "name": "오버라이드", "background": "#FFFFFF", "notes": "",
+            "elements": [
+                {"id": "el_master", "type": "group", "name": "카드", "x": 60, "y": 60, "w": 420, "h": 200,
+                 "componentId": "cmp_1", "isMaster": True, "children": kids},
+                {"id": "el_inst", "type": "instance", "name": "인스턴스", "x": 600, "y": 60, "w": 420, "h": 200,
+                 "componentId": "cmp_1",
+                 "self": {"type": "rect", "fill": "#E9F8F2", "radius": 12, "clipContent": True},
+                 "children": inst_kids,
+                 "overrides": {"ch_title": {"text": "인스턴스만의 제목"}, "@self": {"fill": "#FF8800"}}},
+            ]
+        }]
+    }
+
+
+def all_texts(path):
+    """그룹 안까지 내려가며 모든 텍스트를 모은다 (네이티브 group 은 top-level shapes 에 안 보임)."""
+    from pptx import Presentation
+    out = []
+
+    def walk(shapes):
+        for sh in shapes:
+            if getattr(sh, "has_text_frame", False) and sh.text_frame.text.strip():
+                out.append(sh.text_frame.text.strip())
+            if getattr(sh, "shape_type", None) is not None and hasattr(sh, "shapes"):
+                try:
+                    walk(sh.shapes)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    for slide in Presentation(path).slides:
+        walk(slide.shapes)
+    return out
+
+
 def text_boxes(path):
     """PPTX 안의 텍스트 상자 → {텍스트: (x,y,w,h) px} (비교용)."""
     from pptx import Presentation
@@ -403,6 +456,46 @@ def main():
                   {"F2F0FF", "E9F8F2"}.issubset(set(solid_fills(path_web)))
                   and {"F2F0FF", "E9F8F2"}.issubset(set(solid_fills(path_py))),
                   f"web={solid_fills(path_web)} py={solid_fills(path_py)}")
+
+        # ── 컴포넌트 인스턴스 오버라이드: 웹·Python 모두 같은 값으로 나간다 ──
+        override_doc = make_override_doc()
+        page.evaluate("t => FigDeck.loadJsonText(t, {noSnapshot: true})", _json.dumps(override_doc))
+        page.wait_for_timeout(500)
+        with page.expect_download(timeout=60000) as dl5:
+            page.click("[data-testid=btn-export]")
+        path_web_ov = os.path.join(OUT, "verify-overrides-web.pptx")
+        dl5.value.save_as(path_web_ov)
+        res6, _m6 = inspect(path_web_ov, expect_slides=1, expect_aspect="16:9",
+                            expect_texts=["마스터 제목", "인스턴스만의 제목", "마스터 본문"])
+        print(res6.report())
+        if not res6.ok:
+            failures += len(res6.failures())
+        web_texts = all_texts(path_web_ov)
+        check("웹: 인스턴스 제목은 오버라이드 값", web_texts.count("인스턴스만의 제목") == 1, str(web_texts))
+        check("웹: 마스터 쪽은 그대로", web_texts.count("마스터 제목") == 1, str(web_texts))
+        check("웹: 오버라이드 안 된 자식은 양쪽에", web_texts.count("마스터 본문") == 2, str(web_texts))
+
+        path_py_ov = os.path.join(OUT, "verify-overrides-py.pptx")
+        try:
+            deck_mod.export_pptx(override_doc, path_py_ov)
+            check("Python: 인스턴스 오버라이드 내보내기", True)
+        except Exception as exc:  # noqa: BLE001
+            check("Python: 인스턴스 오버라이드 내보내기", False, f"{type(exc).__name__}: {exc}")
+            path_py_ov = None
+        if path_py_ov:
+            res7, _m7 = inspect(path_py_ov, expect_slides=1, expect_aspect="16:9",
+                                expect_texts=["마스터 제목", "인스턴스만의 제목", "마스터 본문"])
+            print(res7.report())
+            if not res7.ok:
+                failures += len(res7.failures())
+            py_boxes = text_boxes(path_py_ov)
+            check("Python: 인스턴스 오버라이드 글자", "인스턴스만의 제목" in py_boxes, str(list(py_boxes)))
+            check("Python: 오버라이드가 원본 글자를 덮어씀",
+                  list(py_boxes).count("마스터 제목") == 1, str(list(py_boxes)))
+            check("Python: @self 채우기 오버라이드", "FF8800" in solid_fills(path_py_ov),
+                  str(solid_fills(path_py_ov)))
+            check("웹: @self 채우기 오버라이드", "FF8800" in solid_fills(path_web_ov),
+                  str(solid_fills(path_web_ov)))
 
         check("콘솔 에러 없음", errors == [], str(errors[:3]))
         browser.close()

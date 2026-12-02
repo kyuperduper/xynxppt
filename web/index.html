@@ -65,6 +65,16 @@
             <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4.5V10h5.5"/><path d="M12 8v4.5l3 1.6"/></svg></span>
             <span><b>복구 기록 열기</b><i>가져오기·불러오기 직전 상태로 돌아가기</i></span>
           </button>
+          <div class="pm-sep"></div>
+          <button data-open-find data-testid="open-find" role="menuitem">
+            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l4.5 4.5"/></svg></span>
+            <span><b>찾기 · 바꾸기</b><i>전체 슬라이드의 텍스트·표·노트에서 찾기</i></span>
+            <kbd>Ctrl H</kbd>
+          </button>
+          <button data-open-report data-testid="open-report" role="menuitem">
+            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M6 3.5h8L18 7.5v13H6z"/><path d="M9 10h6M9 13h6M9 16h4"/></svg></span>
+            <span><b>불러오기 보고서</b><i>마지막으로 연 .pptx에서 단순화·건너뛴 항목</i></span>
+          </button>
         </div>
       </div>
       <input id="file-merge-pptx" data-testid="file-merge-pptx" type="file"
@@ -153,6 +163,15 @@
       </div>
 
       <span class="tb-sep"></span>
+
+      <button class="icon-btn" id="btn-find" data-testid="btn-find" title="찾기 · 바꾸기 (Ctrl+H)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l4.5 4.5"/></svg>
+      </button>
+
+      <button class="icon-btn library-btn" id="btn-library" data-testid="btn-library" title="슬라이드 자료함">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3.5" y="4" width="6.5" height="16" rx="1.4"/><rect x="12" y="4" width="8.5" height="7" rx="1.4"/><rect x="12" y="13" width="8.5" height="7" rx="1.4"/></svg>
+        <span class="lib-badge" id="library-badge" data-testid="library-badge" hidden>0</span>
+      </button>
 
       <button class="icon-btn" id="btn-present" data-testid="btn-present" title="발표 모드 (P)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M8 4.8 19 12 8 19.2z"/></svg>
@@ -275,6 +294,18 @@
       </div>
 
       <div class="view-hint" id="view-hint">Space+드래그 이동 · Ctrl+휠 확대 · <b>G</b> 그리드 뷰</div>
+
+      <!-- .pptx 불러오기 보고서 배너 -->
+      <div id="import-report-banner" class="import-banner" data-testid="import-banner" hidden>
+        <span class="ib-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5 21 20H3z"/><path d="M12 10v4.5M12 17.2v.1"/></svg>
+        </span>
+        <span id="import-banner-text" data-testid="import-banner-text">불러옴</span>
+        <button id="import-banner-open" data-testid="import-banner-open" class="ib-btn">보고서</button>
+        <button id="import-banner-close" class="ib-x" title="닫기">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
 
       <div id="drop-hint" class="drop-hint" hidden>
         <div class="drop-card">
@@ -546,6 +577,17 @@
             </div>
           </section>
 
+          <!-- 컴포넌트 인스턴스: 자식별 개별 수정 · 기본값 되돌리기 -->
+          <section class="insp-sec" id="sec-instance" hidden>
+            <div class="sec-label">인스턴스 <span class="inst-name" id="inst-name"></span></div>
+            <div class="hint-line">마스터를 고치면 여기서 바꾼 값만 남기고 함께 바뀝니다. 캔버스에서 두 번 클릭하면 그 자리의 글자를 바로 고칠 수 있어요.</div>
+            <div id="inst-rows" class="inst-rows" data-testid="inst-rows"></div>
+            <div class="row btns">
+              <button class="txt-btn" id="inst-go-master" data-testid="inst-go-master">마스터로 이동</button>
+              <button class="txt-btn" id="inst-detach" data-testid="inst-detach">인스턴스 분리</button>
+            </div>
+          </section>
+
           <section class="insp-sec">
             <div class="sec-label">순서</div>
             <div class="row btns">
@@ -705,6 +747,98 @@
     </div>
   </div>
 
+  <!-- .pptx 불러오기 보고서 -->
+  <div id="import-report-modal" class="modal" data-testid="import-report-modal" hidden>
+    <div class="modal-card report-card">
+      <div class="modal-head">
+        <span class="m-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M6 3.5h8L18 7.5v13H6z"/><path d="M9 10h6M9 13h6M9 16h4"/></svg></span>
+        <div>
+          <b>불러오기 보고서</b>
+          <i id="import-report-sub">변환하면서 단순화·근사한 것과 건너뛴 개체</i>
+        </div>
+        <button class="pop-x" id="import-report-close" title="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="report-summary" id="import-report-summary" data-testid="import-report-summary"></div>
+        <div class="report-list" id="import-report-list" data-testid="import-report-list"></div>
+        <div class="row btns report-foot">
+          <button class="txt-btn" id="import-report-again" data-testid="import-report-again">다른 .pptx 다시 열기</button>
+          <span class="hint-inline">원본 파일은 그대로입니다 — 확인한 항목은 슬라이드에서 직접 고칠 수 있어요.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 덱 전체 찾기 · 바꾸기 -->
+  <div id="find-modal" class="modal" data-testid="find-modal" hidden>
+    <div class="modal-card find-card">
+      <div class="modal-head">
+        <span class="m-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l4.5 4.5"/></svg></span>
+        <div>
+          <b>찾기 · 바꾸기</b>
+          <i>모든 슬라이드의 텍스트·도형 글자·표 셀·차트·발표자 노트에서 찾습니다</i>
+        </div>
+        <button class="pop-x" id="find-close" title="닫기 (ESC)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="row find-fields">
+          <label class="fld grow"><span>찾을 내용</span><input id="find-q" data-testid="find-q" type="text" spellcheck="false" placeholder="예: 매출"></label>
+          <label class="fld grow"><span>바꿀 내용</span><input id="find-r" data-testid="find-r" type="text" spellcheck="false" placeholder="비우면 삭제"></label>
+          <label class="chk"><input type="checkbox" id="find-case" data-testid="find-case"><span>대소문자 구분</span></label>
+        </div>
+        <div class="find-summary" id="find-summary" data-testid="find-summary">찾을 내용을 입력하세요</div>
+        <div class="find-results" id="find-results" data-testid="find-results"></div>
+        <div class="row btns find-foot">
+          <button class="btn-primary sm" id="find-replace-one" data-testid="find-replace-one" disabled>선택 항목 바꾸기</button>
+          <button class="txt-btn" id="find-replace-all" data-testid="find-replace-all" disabled>전체 바꾸기</button>
+          <span class="hint-inline">전체 바꾸기는 복구 스냅샷을 남기고 <b>Ctrl+Z</b> 한 번으로 되돌릴 수 있어요</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 슬라이드 자료함 -->
+  <div id="library-modal" class="modal" data-testid="library-modal" hidden>
+    <div class="modal-card library-card">
+      <div class="modal-head">
+        <span class="m-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3.5" y="4" width="6.5" height="16" rx="1.4"/><rect x="12" y="4" width="8.5" height="7" rx="1.4"/><rect x="12" y="13" width="8.5" height="7" rx="1.4"/></svg></span>
+        <div>
+          <b>슬라이드 자료함</b>
+          <i>폴더의 .pptx를 스캔해 슬라이드 단위로 찾고, 클릭 한 번으로 이 덱에 사본을 넣습니다</i>
+        </div>
+        <button class="pop-x" id="library-close" title="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="row library-tools">
+          <label class="fld grow"><span>검색</span><input id="library-q" data-testid="library-q" type="text" spellcheck="false" placeholder="제목 · 본문 · 표 · 차트 · 노트"></label>
+          <button class="btn-primary sm" id="library-scan-dir" data-testid="library-scan-dir">폴더 스캔</button>
+          <label class="txt-btn file-label" for="library-files" data-testid="library-scan-files">파일 선택</label>
+          <input id="library-files" data-testid="library-files" type="file" accept=".pptx" multiple hidden>
+          <button class="txt-btn" id="library-bridge" data-testid="library-bridge" title="로컬 브리지(local/server.py)의 --library-dir 폴더를 함께 검색">브리지 폴더</button>
+          <button class="txt-btn" id="library-reset" data-testid="library-reset" title="색인을 비웁니다">색인 비우기</button>
+        </div>
+        <div class="library-filters">
+          <button class="seg-chip active" data-lib-tag="all" data-testid="lib-tag-all">전체</button>
+          <button class="seg-chip" data-lib-tag="draft" data-testid="lib-tag-draft">초안</button>
+          <button class="seg-chip" data-lib-tag="approved" data-testid="lib-tag-approved">승인</button>
+          <button class="seg-chip" data-lib-tag="delivered" data-testid="lib-tag-delivered">전달</button>
+          <span class="tb-sep"></span>
+          <label class="chk"><input type="checkbox" id="lib-filter-table" data-testid="lib-filter-table"><span>표 있음</span></label>
+          <label class="chk"><input type="checkbox" id="lib-filter-chart" data-testid="lib-filter-chart"><span>차트 있음</span></label>
+          <label class="chk"><input type="checkbox" id="lib-filter-versions" data-testid="lib-filter-versions"><span>버전 2개 이상</span></label>
+        </div>
+        <div class="library-status" id="library-status" data-testid="library-status">
+          폴더 단위 자동 스캔은 <b>Chrome/Edge</b>를 권장합니다. Safari 등에서는 “파일 선택”으로 .pptx 여러 개를 고르세요.
+        </div>
+        <div class="library-updates" id="library-updates" data-testid="library-updates" hidden></div>
+        <div class="library-results" id="library-results" data-testid="library-results"></div>
+        <div class="row btns library-foot">
+          <span class="hint-inline" id="library-count">아직 색인된 슬라이드가 없습니다</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" hidden></div>
   <div id="saved-badge" class="saved-badge" data-testid="save-status" data-state="saved" hidden>저장됨</div>
   <div id="save-actions" class="save-actions" data-testid="save-actions" hidden>
@@ -769,6 +903,9 @@
 <script src="js/raster.js"></script>
 <script src="js/exporter.js"></script>
 <script src="js/importer.js"></script>
+<script src="js/report.js"></script>
+<script src="js/find_replace.js"></script>
+<script src="js/library.js"></script>
 <script src="js/gdrive.js"></script>
 <script src="js/local.js"></script>
 <script src="js/actions.js"></script>
