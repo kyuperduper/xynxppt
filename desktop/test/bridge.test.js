@@ -199,10 +199,11 @@ test('내장 브리지 — PowerPoint 바로 열기 · 한 장 왕복 세션', a
     assert.equal(start.json.baseline.sha256.length, 64);
     assert.equal(start.json.launch.launched, true);
 
-    const before = await request(base, 'GET', '/edit-slide/' + sid + '/status', { headers: auth() });
-    assert.equal(before.status, 200);
-    assert.equal(before.json.changed, false);
-    assert.equal(before.json.writing, false);
+    // macOS may deliver the initial atomic write's folder event after watch()
+    // attaches. Wait for settling, as the editor does, instead of assuming one poll.
+    const before = await waitForStatus(base, sid, (status) => status.writing === false);
+    assert.equal(before.changed, false);
+    assert.equal(before.writing, false);
 
     const file = await request(base, 'GET', '/edit-slide/' + sid + '/file', { headers: auth() });
     assert.equal(file.status, 200);
