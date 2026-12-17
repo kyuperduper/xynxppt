@@ -131,9 +131,10 @@ function linksIn(text){
   if(!aliases.length) return null;
   return new RegExp('(\\s(?:'+aliases.join('|')+'):(?:id|embed|link)\\s*=\\s*["\'])([^"\']+)(["\'])','g');
 }
-async function notes(zip, maps){
+async function notes(zip, maps, strip){
   const n=Array.from(maps.values()).find(r=>r.type.endsWith('/notesSlide')&&!r.external);
-  const body=n?await xml(zip,n.target):'';
+  const raw=n?await xml(zip,n.target):'';
+  const body=strip?strip(raw):raw;
   return Array.from(body.matchAll(/<(?:[\w-]+:)?t(?:\s[^>]*)?>([^<]*)<\/(?:[\w-]+:)?t\s*>/g),m=>decode(m[1])).join('\n');
 }
 async function partHash(zip, name) {
@@ -147,14 +148,23 @@ async function partHash(zip, name) {
 /** Existing layout, theme, relationships and notes stay in the original ZIP.
  *  Unrelated OOXML never enters the reconstructed slide. RIds can change in the
  *  editor; map them back only if the pre-existing target is unambiguously equal. */
-async function replacement(original,draft,oldPart,newPart){
+async function replacement(original,draft,oldPart,newPart,officeSave=null){
   const oldXml=await xml(original,oldPart),newXml=await xml(draft,newPart);
   const A=rels(await xml(original,relPart(oldPart),false),oldPart),B=rels(await xml(draft,relPart(newPart),false),newPart);
-  if(await notes(original,A)!==await notes(draft,B))throw E(422,'발표자 노트가 변경되었습니다. 이 보존 편집에서는 노트를 그대로 유지합니다.');
+  let compatibility=false;
+  if(await notes(original,A)!==await notes(draft,B)){
+    if(!officeSave||await notes(original,A,officeSave.stripSlideNumberFields)!==await notes(draft,B,officeSave.stripSlideNumberFields)){
+      throw E(422,'발표자 노트가 변경되었습니다. 이 보존 편집에서는 노트를 그대로 유지합니다.');
+    }
+    compatibility=true;
+  }
   const originalLayout=Array.from(A.values()).find(r=>r.type.endsWith('/slideLayout'));
   const editedLayout=Array.from(B.values()).find(r=>r.type.endsWith('/slideLayout'));
-  if(!originalLayout || !editedLayout || await partHash(original,originalLayout.target)!==await partHash(draft,editedLayout.target)){
-    throw E(422,'마스터·슬라이드 레이아웃이 달라져 원본 보존 편집을 적용할 수 없습니다.');
+  const badLayout=()=>E(422,'마스터·슬라이드 레이아웃이 달라져 원본 보존 편집을 적용할 수 없습니다.');
+  if(!originalLayout||!editedLayout)throw badLayout();
+  if(await partHash(original,originalLayout.target)!==await partHash(draft,editedLayout.target)){
+    if(!officeSave||!officeSave.sameLayout(await xml(original,originalLayout.target),await xml(draft,editedLayout.target)))throw badLayout();
+    compatibility=true;
   }
   const origRx=linksIn(oldXml), editRx=linksIn(newXml);
   const originalLinks=new Map();
@@ -188,7 +198,11 @@ async function replacement(original,draft,oldPart,newPart){
     if(originalLinks.has(id))foundLinks.set(id,(foundLinks.get(id)||0)+1);
   }
   for(const [id,count] of originalLinks)if(foundLinks.get(id)!==count)throw E(422,'기존 슬라이드 링크가 바뀌어 적용하지 않았습니다.');
-  return editRx?newXml.replace(editRx,(_,prefix,id,suffix)=>prefix+ids.get(id)+suffix):newXml;
+  const mapped=editRx?newXml.replace(editRx,(_,prefix,id,suffix)=>prefix+ids.get(id)+suffix):newXml;
+  if(!compatibility)return mapped;
+  const result=officeSave.originalWithOneText(oldXml,mapped);
+  officeSave.onTextOnly?.();
+  return result;
 }
 
 async function createWorkspace(workRoot){

@@ -73,6 +73,6 @@
   });
   exportBtn.onclick=()=>act('새 PPTX 이름을 선택하세요…',()=>api.export(),next=>{
     remember(next);
-    say(next?.saved?'저장 완료 · '+next.saved.name+' · 다른 '+next.saved.unchanged+'장과 원본은 그대로입니다.':'저장을 취소했습니다. 편집 파일은 남아 있습니다.');
+    say(next?.saved?'저장 완료 · '+next.saved.name+' · 다른 '+next.saved.unchanged+'장과 원본은 그대로입니다.'+(next.saved.scope==='text-only'?' PowerPoint 서식 정리 부분은 가져오지 않고 바뀐 문구만 반영했습니다.':''):'저장을 취소했습니다. 편집 파일은 남아 있습니다.');
   });
 })();

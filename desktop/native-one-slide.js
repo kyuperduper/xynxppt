@@ -5,6 +5,7 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const {openPackage,writePackage,MiB,error}=require('./bounded-package');
 const {presentation,replacement,xml,relPart,rels,decode,attributes}=require('./native-workspace');
+const officeText=require('./office-text-preserve');
 
 const LARGE_MAX=512*MiB;           // separate route only; normal workspace remains 128 MiB
 const DRAFT_MAX=32*MiB;
@@ -173,7 +174,8 @@ async function apply(entry,job,dest) {
     // Close over the edited package as well; a user edit cannot add unsupported
     // or network-using relationship types. Other content is never copied back.
     await projection(draft,{...(await presentationAt(draft)),order:b},b.entries[0].part);
-    const next=await replacement(original,draft,job.part,b.entries[0].part);
+    let scope="slide";
+    const next=await replacement(original,draft,job.part,b.entries[0].part,{...officeText,onTextOnly:()=>{scope="text-only";}});
     if(next===await xml(original,job.part))throw error(409,'장 본문에 적용할 변경이 없습니다. 노트와 마스터는 바뀌지 않습니다.');
     const result=await writePackage(original,partial,{rewrite:new Map([[job.part,next]]),maxBytes:LARGE_MAX,keepComment:true});
     made=true;
@@ -185,7 +187,7 @@ async function apply(entry,job,dest) {
       if(['ENOTSUP','EOPNOTSUPP','EPERM','EXDEV'].includes(e.code))throw error(422,'이 저장 위치에서는 완성된 결과의 안전한 파일 생성을 지원하지 않습니다. 다른 로컬 폴더를 선택해 주세요.');
       throw e;
     });
-    return {name:path.basename(dest),unchanged:a.entries.length-1,page:job.page,...result};
+    return {name:path.basename(dest),unchanged:a.entries.length-1,page:job.page,scope,...result};
   }finally{
     if(made)await fsp.unlink(partial).catch(()=>{});
     await original.close();

@@ -38,6 +38,7 @@
       "native-workspace.js",
       "native-one-slide.js",
       "bounded-package.js",
+      "office-text-preserve.js",
       "library-index.js",
       "settings.js",
       "web-vendor.js",
