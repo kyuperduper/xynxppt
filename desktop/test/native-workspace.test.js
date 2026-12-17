@@ -3,11 +3,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { makePptx } = require('./fixtures');
 const { createBridge, sha256File } = require('../bridge-core');
 const JSZip = require(require('../web-vendor').jszipPath());
+const envelope = require(path.join(require('../web-vendor').webDir(),'js','pptx-envelope.js'));
 const webRoot=path.join(__dirname,'..','..','web');
 
 async function world(t) {
@@ -31,6 +33,36 @@ async function withLayout(bytes,index) {
   zip.file(name,old.replace('</Relationships>',link+'</Relationships>'));
   return zip.generateAsync({type:'nodebuffer'});
 }
+
+test('editor projection limits count Base64 expansion without inflating image assets',()=>{
+  const f=(size)=>({dir:false,_data:{uncompressedSize:size}});
+  const media=Object.fromEntries(Array.from({length:8},(_,i)=>['ppt/media/image'+i+'.png',f(13*1024*1024)]));
+  assert.throws(()=>envelope.checkImages({files:media}),error=>error.code==='PPTX_PROJECT_CAPACITY'&&error.status===413);
+  delete media['ppt/media/image7.png'];
+  media['ppt/media/original.mov']=f(95*1024*1024); // not an image materialized in the renderer
+  assert.ok(envelope.checkImages({files:media})<envelope.LIMIT);
+  media['ppt/media/large.png']=f(envelope.IMAGE_LIMIT+1);
+  assert.throws(()=>envelope.checkImages({files:media}),/14MiB/);
+  assert.doesNotThrow(()=>envelope.checkJson('한😀',envelope.LIMIT-7));
+  assert.throws(()=>envelope.checkJson('한😀x',envelope.LIMIT-7),error=>error.status===413);
+});
+
+test('oversize project gets an explicit 413 without replacing the committed project',async t=>{
+  const w=await world(t);
+  await read(await w.fetch('/workspace/project',{
+    method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseRev:0,doc:{docId:'keep-this',slides:[{title:'Original'}]}}),
+  }));
+  const rejection=await new Promise((resolve,reject)=>{
+    const r=http.request(w.bridge.origin+'/workspace/project',{method:'PUT',headers:{'X-Xynx-Token':w.bridge.token,
+      'Content-Type':'application/json','Content-Length':envelope.LIMIT+1,Connection:'close'}},response=>{
+      let text='';response.on('data',chunk=>text+=chunk);response.on('end',()=>resolve({status:response.statusCode,body:JSON.parse(text)}));
+    });
+    r.setTimeout(2000,()=>r.destroy(new Error('Expected immediate size rejection')));r.on('error',reject);r.end();
+  });
+  assert.equal(rejection.status,413);assert.match(rejection.body.error,/128MiB/);
+  const prior=await read(await w.fetch('/workspace/state/doc'));
+  assert.equal(prior.value.docId,'keep-this');assert.equal(prior.value.rev,1);
+});
 
 test('native scoped replacement retains other ZIP parts and the saved project survives a bridge restart',async t=>{
   const w=await world(t);

@@ -54,7 +54,7 @@ async function readOpenFile(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   try {
     if (ext === '.pptx') {
-      const source = await bridge.workspace.registerFile(filePath);
+      const source = await bridge.workspace.registerFile(filePath,{editorBudget:true});
       return { name: source.name, archiveId: source.id };
     }
     if (ext === '.json') {

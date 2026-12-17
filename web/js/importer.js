@@ -510,7 +510,7 @@
       var mime = MIME[ext];
       if (!mime) return;
       jobs.push(f.async('uint8array').then(function (bytes) {
-        if (bytes.length > 14 * 1024 * 1024) return;            /* keep the deck responsive */
+        if (bytes.length > XynxPptxEnvelope.IMAGE_LIMIT) return; /* keep the deck responsive */
         media[path] = 'data:' + mime + ';base64,' + b64FromBytes(bytes);
       }, function () { /* unreadable media is skipped */ }));
     });
@@ -1255,6 +1255,7 @@
       if (!zip.file('ppt/presentation.xml')) {
         throw new Error('.pptx 파일이 아닙니다 — ppt/presentation.xml이 없어요');
       }
+      if (FD.store.hasNativeWorkspace && !opts.onlyPath) XynxPptxEnvelope.checkImages(zip);
       return (opts.archiveId ? Promise.resolve({ id: opts.archiveId }) : storeArchive(buffer, name)).then(function (arc) {
         return prepare(zip, name, opts).then(function (ctx) {
           ctx.archiveId = arc.id;
@@ -1498,6 +1499,11 @@
       FD.model.snapshotBefore(mode === 'merge' ? 'PPTX 병합 전 · ' + file.name : 'PPTX 열기 전 · ' + file.name,
         mode === 'merge' ? '슬라이드를 합치기 직전' : '연 문서로 교체하기 직전');
       return this.importFile(file, opts).then(function (res) {
+        if (FD.store.hasNativeWorkspace) {
+          // Existing data can also consume the slot. Leave a small margin for new IDs and save metadata.
+          var json = JSON.stringify(mode === 'merge' ? {current:FD.model.doc,incoming:res.doc} : res.doc);
+          XynxPptxEnvelope.checkJson(json,65536);
+        }
         var applied = applyDoc(res.doc, mode);
         var warn = (res.archive && res.archive.error) ? ' · ' + res.archive.error : '';
         if (mode === 'merge') {

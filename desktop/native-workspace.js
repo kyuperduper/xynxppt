@@ -7,10 +7,12 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
-const JSZip = require(require('./web-vendor').jszipPath());
+const webVendor = require('./web-vendor');
+const JSZip = require(webVendor.jszipPath());
+const editorEnvelope = require(path.join(webVendor.webDir(),'js','pptx-envelope.js'));
 
 const MAX_ARCHIVE = 128 * 1024 * 1024;
-const MAX_PROJECT = 128 * 1024 * 1024;
+const MAX_PROJECT = editorEnvelope.LIMIT;
 const XML_MAX = 12 * 1024 * 1024;
 const ID = /^native_[a-f0-9]{32}$/;
 const STATE = /^(?:doc|doc\.meta|snap\.[a-zA-Z0-9_.-]{1,96})$/;
@@ -113,7 +115,16 @@ function streamZip(zip,file){
     if(mode==='\x00\x00')part.options.compression='STORE';
     if(mode==='\x08\x00')part.options.compression='DEFLATE';
   });
-  return pipeline(zip.generateNodeStream({compression:'DEFLATE',streamFiles:true}),fs.createWriteStream(file,{flags:'wx',mode:0o600}));
+  let written=0;
+  const capacity=new Transform({transform(chunk,encoding,done){
+    written+=chunk.length;
+    if(written>MAX_ARCHIVE)return done(E(413,'편집용 PPTX 패키지가 128MiB를 넘어 준비하지 않았습니다. 원본은 그대로입니다.'));
+    done(null,chunk);
+  }});
+  // Still write to disk as a stream, but omit a descriptor for each file.
+  // With reusable compressed parts this avoids growing a valid near-limit archive
+  // past the same cap used for opening or accepting the user's PowerPoint save.
+  return pipeline(zip.generateNodeStream({compression:'DEFLATE',streamFiles:false}),capacity,fs.createWriteStream(file,{flags:'wx',mode:0o600}));
 }
 function linksIn(text){
   const aliases=Array.from(text.matchAll(/xmlns:([\w-]+)\s*=\s*["'](?:http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships|http:\/\/purl\.oclc\.org\/ooxml\/officeDocument\/relationships)["']/g),m=>escaped(m[1]));
@@ -203,7 +214,7 @@ async function createWorkspace(workRoot){
       await fsp.unlink(tmp).catch(()=>{});
     }
   }
-  async function writeArchive(stream, name, inputPath){
+  async function writeArchive(stream, name, inputPath, editorBudget=false){
     const id=key(), {bin,info}=files(id);
     const partial=bin+'.partial';
     const digest=crypto.createHash('sha256');
@@ -217,7 +228,9 @@ async function createWorkspace(workRoot){
       const original={sha256:digest.digest('hex'),size};
       if(!size)throw E(422,'원본 PPTX가 비어 있습니다.');
       if(inputPath&&!same(original,await metadata(inputPath).catch(()=>null)))throw conflict();
-      const parsed=await presentation(await zipAt(partial));
+      const archive=await zipAt(partial);
+      if(editorBudget)editorEnvelope.checkImages(archive);
+      const parsed=await presentation(archive);
       const handle=await fsp.open(partial,'r');
       try{await handle.sync();}finally{await handle.close();}
       await fsp.rename(partial,bin);
@@ -299,11 +312,11 @@ async function createWorkspace(workRoot){
     readArchive,writeArchive,oneVisible,commit,readState,saveProject,
     setState:(k,value)=>serial(()=>atomic(statePath(k),JSON.stringify(value))),
     deleteState:(k)=>serial(()=>fsp.unlink(statePath(k)).catch(err=>{if(err.code!=='ENOENT')throw err;})),
-    registerFile:async(filename)=>{
+    registerFile:async(filename,{editorBudget=false}={})=>{
       const size=(await fsp.stat(filename)).size;
       if(size>MAX_ARCHIVE)throw E(413,'PPTX 파일은 최대 128MiB까지 보관할 수 있습니다.');
       await space(size);
-      return writeArchive(fs.createReadStream(filename),filename,filename);
+      return writeArchive(fs.createReadStream(filename),filename,filename,editorBudget);
     },
   };
 }

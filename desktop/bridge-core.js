@@ -88,13 +88,19 @@ function readBody(req, limit) {
     const chunks = [];
     let size = 0;
     let failed = false;
+    const tooLarge=()=>Object.assign(new Error('요청이 너무 큽니다'), { status: 413 });
+    if (Number(req.headers['content-length'])>limit) {
+      // Discard the body without accumulating it. Do not destroy the socket before the 413 reply.
+      req.on('error',()=>{});
+      req.resume(); reject(tooLarge()); return;
+    }
     req.on('data', (chunk) => {
       if (failed) return;
       size += chunk.length;
       if (size > limit) {
         failed = true;
-        reject(Object.assign(new Error('요청이 너무 큽니다'), { status: 413 }));
-        req.destroy();
+        chunks.length=0;
+        reject(tooLarge());
         return;
       }
       chunks.push(chunk);
@@ -316,7 +322,10 @@ async function createBridge(opts) {
   async function jsonBody(req,limit=MAX_BODY) {
     try { return JSON.parse((await readBody(req,limit)).toString('utf8')); }
     catch(error) {
-      if(error.status===413)throw error;
+      if(error.status===413){
+        if(limit===MAX_PROJECT)error.message='편집 작업공간은 128MiB까지 저장할 수 있습니다. 이전 저장본은 그대로입니다.';
+        throw error;
+      }
       throw Object.assign(new Error('잘못된 JSON 요청입니다'),{status:400});
     }
   }

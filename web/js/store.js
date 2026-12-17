@@ -283,14 +283,23 @@
       var docId = doc.docId || (doc.docId = FD.uid('doc_'));
       var base = this.docMeta || { docId: null, rev: 0 };
       var force = !!opts.force;
-      if(native)return nativeJson('project',jsonOpts('PUT',{doc:doc,baseRev:base.rev||0,force:force})).then(function(saved){
-        self.docMeta={docId:saved.docId,rev:saved.rev};self.lastSave=saved;doc.rev=saved.rev;return saved;
-      },function(error){
-        if(error.status===409)return self.addSnapshot(doc,{kind:'conflict',label:'로컬 저장 충돌 사본',reason:error.message}).then(function(copy){
-          return {status:'conflict',copy:copy,error:error.message};
-        },function(){return {status:'conflict',copy:null,error:error.message};});
-        return {status:'error',error:error.message};
-      });
+      if(native){
+        var projectRequest;
+        try {
+          projectRequest=jsonOpts('PUT',{doc:doc,baseRev:base.rev||0,force:force});
+          XynxPptxEnvelope.checkJson(projectRequest.body);
+        } catch(error) {
+          return Promise.resolve({status:'error',error:error.message});
+        }
+        return nativeJson('project',projectRequest).then(function(saved){
+          self.docMeta={docId:saved.docId,rev:saved.rev};self.lastSave=saved;doc.rev=saved.rev;return saved;
+        },function(error){
+          if(error.status===409)return self.addSnapshot(doc,{kind:'conflict',label:'로컬 저장 충돌 사본',reason:error.message}).then(function(copy){
+            return {status:'conflict',copy:copy,error:error.message};
+          },function(){return {status:'conflict',copy:null,error:error.message};});
+          return {status:'error',error:error.message};
+        });
+      }
 
       return this.read(DOC_META).then(function (metaRes) {
         if (metaRes.status === 'error' && !force) {
