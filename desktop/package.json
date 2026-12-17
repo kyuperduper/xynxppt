@@ -35,6 +35,7 @@
       "main.js",
       "preload.js",
       "bridge-core.js",
+      "native-workspace.js",
       "library-index.js",
       "settings.js",
       "web-vendor.js",

@@ -31,6 +31,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const JSZip = require(require('./web-vendor').jszipPath());
 const indexer = require('./library-index');
+const { createWorkspace,MAX_PROJECT,MAX_ARCHIVE } = require('./native-workspace');
 
 const VERSION = '2.8.0';
 const SERVER_NAME = 'XynxPPT-Desktop';
@@ -178,6 +179,8 @@ async function createBridge(opts) {
   const openDir = path.resolve(options.openDir || path.join(workRoot, 'opened'));
   const editDir = path.resolve(options.editDir || path.join(workRoot, 'edit-sessions'));
   const host = options.host || '127.0.0.1';
+  if (host!=='127.0.0.1' && host!=='::1') throw new Error('Desktop bridge requires a loopback address');
+  const workspace = await createWorkspace(workRoot);
   const launch = typeof options.launch === 'function' ? options.launch : defaultLaunch;
   const noLaunch = !!options.noLaunch;
   const token = String(options.token || crypto.randomBytes(18).toString('base64url'));
@@ -197,6 +200,7 @@ async function createBridge(opts) {
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((err) => {
+      if (res.headersSent) return res.destroy();
       sendJson(res, err && err.status ? err.status : 500,
         { ok: false, error: String(err && err.message || err) });
     });
@@ -230,8 +234,8 @@ async function createBridge(opts) {
     const auth = String(req.headers.authorization || '').trim();
     const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
     const candidate = given || bearer;
-    if (!candidate || candidate.length !== token.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(candidate), Buffer.from(token));
+    const actual=Buffer.from(candidate), expected=Buffer.from(token);
+    return !!candidate && actual.length===expected.length && crypto.timingSafeEqual(actual,expected);
   }
 
   /* ── 라우팅 ─────────────────────────────────────────────────── */
@@ -252,7 +256,7 @@ async function createBridge(opts) {
       if (!originOk(req)) return sendJson(res, 403, { ok: false, error: '허용되지 않은 출처입니다' });
       res.writeHead(204, {
         'Access-Control-Allow-Origin': normalizeOrigin(req.headers.origin) || origin,
-        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type, X-Xynx-Token, Authorization, X-Filename',
         'Access-Control-Max-Age': '600',
         'Content-Length': 0
@@ -270,6 +274,7 @@ async function createBridge(opts) {
     if (!originOk(req)) return sendJson(res, 403, { ok: false, error: '허용되지 않은 출처입니다' });
     if (!tokenOk(req)) return sendJson(res, 401, { ok: false, error: '내장 브리지 토큰이 필요합니다 (X-Xynx-Token)' });
 
+    if (pathname.startsWith('/workspace/')) return workspaceRoute(req,res,pathname,method);
     if (pathname === '/open-pptx') {
       if (method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST /open-pptx 를 쓰세요' });
       return openPptx(req, res);
@@ -278,12 +283,13 @@ async function createBridge(opts) {
       if (method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST /edit-slide 를 쓰세요' });
       return editStart(req, res);
     }
-    const edit = /^\/edit-slide\/([A-Za-z0-9_-]{6,64})(?:\/(status|file))?$/.exec(pathname);
+    const edit = /^\/edit-slide\/([A-Za-z0-9_-]{6,64})(?:\/(status|file|commit))?$/.exec(pathname);
     if (edit) {
       const sid = edit[1];
       const action = edit[2];
-      if (method === 'GET' && action) return editGet(req, res, sid, action);
-      if (method === 'DELETE' && !action) return editDelete(res, sid);
+      if (method === 'GET' && (action==='status'||action==='file')) return editGet(req, res, sid, action);
+      if (method === 'POST' && action==='commit') return editCommit(req,res,sid);
+      if (method === 'DELETE' && !action) return editDelete(res, sid, url.searchParams.get('keep')==='1');
       return sendJson(res, 404, { ok: false, error: 'not found — GET /edit-slide/<id>/status · /file, DELETE /edit-slide/<id>' });
     }
     if (pathname === '/library/scan') {
@@ -302,9 +308,47 @@ async function createBridge(opts) {
   }
 
   function isApiPath(pathname) {
-    return pathname === '/open-pptx' || pathname === '/edit-slide' || pathname.startsWith('/edit-slide/') ||
+    return pathname.startsWith('/workspace/') || pathname === '/open-pptx' || pathname === '/edit-slide' || pathname.startsWith('/edit-slide/') ||
       pathname === '/library/scan' || pathname === '/library/search' || pathname === '/library' ||
       pathname === '/library/slide';
+  }
+
+  async function jsonBody(req,limit=MAX_BODY) {
+    try { return JSON.parse((await readBody(req,limit)).toString('utf8')); }
+    catch(error) {
+      if(error.status===413)throw error;
+      throw Object.assign(new Error('잘못된 JSON 요청입니다'),{status:400});
+    }
+  }
+
+  async function workspaceRoute(req,res,pathname,method){
+    if(pathname==='/workspace/project'&&method==='PUT')return sendJson(res,200,await workspace.saveProject(await jsonBody(req,MAX_PROJECT)));
+    const state=/^\/workspace\/state\/([0-9a-zA-Z_.-]+)$/.exec(pathname);
+    if(state){
+      if(method==='GET'){
+        const value=await workspace.readState(state[1]);
+        return sendJson(res,200,value===null?{status:'not_found',value:null}:{status:'ok',value});
+      }
+      if(state[1]==='doc'||state[1]==='doc.meta')return sendJson(res,405,{ok:false,error:'프로젝트 저장은 별도 경로를 사용합니다'});
+      if(method==='PUT'){await workspace.setState(state[1],await jsonBody(req,MAX_PROJECT));return sendJson(res,200,{ok:true});}
+      if(method==='DELETE'){await workspace.deleteState(state[1]);return sendJson(res,200,{ok:true});}
+    }
+    if(pathname==='/workspace/archive'&&method==='POST'){
+      const name=String(req.headers['x-filename']||'document.pptx');
+      if(!String(req.headers['content-type']||'').startsWith(PPTX_MIME))return sendJson(res,415,{ok:false,error:'PPTX 바이너리로 보내세요'});
+      if(Number(req.headers['content-length'])>MAX_ARCHIVE)return sendJson(res,413,{ok:false,error:'PPTX 파일은 최대 128MiB까지 보관할 수 있습니다'});
+      let safeName;try{safeName=decodeURIComponent(name);}catch(_){safeName='document.pptx';}
+      return sendJson(res,200,await workspace.writeArchive(req,indexer.safePptxName(safeName),null));
+    }
+    const archive=/^\/workspace\/archive\/(native_[a-f0-9]{32})(?:\/(verify))?$/.exec(pathname);
+    if(archive&&method==='GET'){
+      const {bin,rec}=await workspace.readArchive(archive[1],{verify:!!archive[2]});
+      if(archive[2])return sendJson(res,200,{ok:true,id:rec.id,sha256:rec.file.sha256,size:rec.file.size});
+      res.writeHead(200,{'Content-Type':PPTX_MIME,'Content-Length':rec.file.size,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+      const file=fs.createReadStream(bin);
+      file.on('error',err=>res.destroy(err));res.on('close',()=>file.destroy());return file.pipe(res);
+    }
+    return sendJson(res,404,{ok:false,error:'저장소 요청을 찾을 수 없습니다'});
   }
 
   /* ── /health ────────────────────────────────────────────────── */
@@ -394,6 +438,7 @@ async function createBridge(opts) {
     } else {
       blob = raw;
       name = req.headers['x-filename'] || req.headers['x-file-name'] || name;
+      if (ctype === PPTX_MIME) { try { name = decodeURIComponent(name); } catch (_) {} }
     }
     if (!blob || !blob.length) throw Object.assign(new Error('빈 파일입니다'), { status: 400 });
     if (!indexer.isZipFile(blob)) throw Object.assign(new Error('.pptx(zip) 파일이 아닙니다'), { status: 400 });
@@ -466,16 +511,25 @@ async function createBridge(opts) {
   }
 
   async function editStart(req, res) {
-    const { blob, name, dryRun } = await readPptxUpload(req);
+    const native = String(req.headers['content-type']||'').includes('application/vnd.xynxppt.edit+json');
+    const source = native ? await jsonBody(req) : null;
+    if(native && (!source || typeof source.archiveId!=='string' || typeof source.slidePath!=='string'))return sendJson(res,422,{ok:false,error:'보존 편집할 원본과 슬라이드가 필요합니다'});
+    const upload = native ? {blob:null,name:source.name,dryRun:noLaunch||source.dryRun===true} : await readPptxUpload(req);
+    const {blob,name,dryRun}=upload;
     await pruneSessions(EDIT_SESSION_MAX - 1);
     const sid = crypto.randomBytes(12).toString('base64url').replace(/[^A-Za-z0-9_-]/g, '');
     const filename = indexer.safePptxName(name, 'slide');
     const dir = path.join(editDir, sid);
     let target;
     try {
-      target = await writeAtomic(dir, filename, blob);
+      if(native){
+        await fsp.mkdir(dir,{recursive:true,mode:0o700});
+        target=path.join(dir,filename);
+        await workspace.oneVisible(source.archiveId,source.slidePath,target);
+      }else target=await writeAtomic(dir,filename,blob);
     } catch (e) {
-      throw Object.assign(new Error('편집 파일을 저장할 수 없습니다: ' + e.message), { status: 500 });
+      await fsp.rm(dir,{recursive:true,force:true}).catch(()=>{});
+      throw Object.assign(new Error(e.message),{status:e.status||500});
     }
     let fp;
     try {
@@ -485,7 +539,8 @@ async function createBridge(opts) {
     }
     const info = {
       id: sid, name: filename, path: target, dir, created: Date.now(),
-      bytes: blob.length, size: fp.size, mtime: fp.mtime, sha256: fp.sha256,
+      bytes: fp.size, size: fp.size, mtime: fp.mtime, sha256: fp.sha256,
+      native: source ? {archiveId:source.archiveId,slidePath:source.slidePath} : null,
       touched: 0, watcher: null
     };
     /* PowerPoint 가 같은 폴더에 임시 파일을 만들고 교체 저장하므로 폴더를 지켜본다 */
@@ -497,7 +552,7 @@ async function createBridge(opts) {
 
     const launched = await launchFile(target, dryRun);
     sendJson(res, 200, {
-      ok: true, sessionId: sid, path: target, filename, dir, bytes: blob.length,
+      ok: true, sessionId: sid, path: target, filename, dir, bytes: fp.size, native:!!source,
       size: fp.size, mtime: fp.mtime, sha256: fp.sha256,
       baseline: { size: fp.size, mtime: fp.mtime, sha256: fp.sha256 },
       launch: launched, dryRun, platform: process.platform, desktop: true
@@ -570,10 +625,26 @@ async function createBridge(opts) {
     sendJson(res, 200, payload);
   }
 
-  async function editDelete(res, sid) {
+  async function editCommit(req,res,sid) {
+    const session=sessions.get(sid);
+    if(!session||!session.native)return sendJson(res,404,{ok:false,error:'보존 편집 세션이 없습니다'});
+    const input=await jsonBody(req);
+    if(typeof input?.sha256!=='string' || !/^[0-9a-f]{64}$/.test(input.sha256)||input.sha256===session.sha256){
+      return sendJson(res,409,{ok:false,error:'실제 변경된 PowerPoint 저장본이 필요합니다'});
+    }
+    if(session.committing)return sendJson(res,409,{ok:false,error:'같은 슬라이드를 적용하는 중입니다'});
+    session.committing=true;
+    try{
+      const result=await workspace.commit(session.native.archiveId,session.native.slidePath,session.path,input.sha256);
+      return sendJson(res,200,{ok:true,...result});
+    }finally{session.committing=false;}
+  }
+
+  async function editDelete(res, sid, keep) {
     const info = sessions.get(sid) || null;
     sessions.delete(sid);
     closeSession(info);
+    if(keep&&info?.native)return sendJson(res,200,{ok:true,kept:true});
     const dir = info ? info.dir : path.join(editDir, sid);
     const existed = !!info || fs.existsSync(dir);
     await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -723,7 +794,7 @@ async function createBridge(opts) {
     server, port, origin, host, token, version: VERSION,
     webRoot, workRoot, openDir, editDir,
     get libraryDir() { return String(libraryDirOf() || ''); },
-    sessions, libraryCache,
+    sessions, libraryCache, workspace,
     close
   };
 }

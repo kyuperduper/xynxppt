@@ -54,9 +54,8 @@ async function readOpenFile(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   try {
     if (ext === '.pptx') {
-      const buf = await fsp.readFile(filePath);
-      const data = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-      return { name: path.basename(filePath), path: filePath, data };
+      const source = await bridge.workspace.registerFile(filePath);
+      return { name: source.name, archiveId: source.id };
     }
     if (ext === '.json') {
       const text = await fsp.readFile(filePath, 'utf8');
@@ -231,16 +230,35 @@ async function createWindow() {
     deliverPendingFiles();
   });
 
-  mainWindow.on('close', () => {
+  let exitConfirmed = false, checkingExit = false;
+  mainWindow.on('close', (event) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const b = mainWindow.getBounds();
-    saveSettings(userData(), { windowBounds: b }).catch(() => {});
+    if (exitConfirmed) { saveSettings(userData(), { windowBounds: mainWindow.getBounds() }).catch(() => {}); return; }
+    event.preventDefault();
+    if (checkingExit) return;
+    checkingExit = true;
+    const win = mainWindow;
+    const save = win.webContents.executeJavaScript(`(async()=>{
+      const m=window.FD&&window.FD.model;
+      if(!m||['saved','read-error','idle'].includes(m.saveState))return true;
+      return (await m.saveNow())?.status==='saved';
+    })()`).catch(() => false);
+    let timeout;
+    Promise.race([save, new Promise(resolve => { timeout = setTimeout(() => resolve(false), 20000); })]).then(async (ok) => {
+      if (win.isDestroyed()) return;
+      if (!ok) {
+        const choice = await dialog.showMessageBox(win, { type:'warning', buttons:['돌아가기','저장하지 않고 닫기'], defaultId:0, cancelId:0,
+          message:'마지막 변경을 저장했는지 확인하지 못했습니다.', detail:'돌아가서 프로젝트를 저장하거나 복구 사본을 확인할 수 있습니다.' });
+        if (choice.response !== 1) { quitting = false; return; }
+      }
+      exitConfirmed = true; win.close(); if (quitting) app.quit();
+    }).catch(() => { quitting = false; }).finally(() => { clearTimeout(timeout); checkingExit = false; });
   });
 
   mainWindow.on('closed', () => { mainWindow = null; });
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!bridge || !url.startsWith(bridge.origin)) {
+    if (!bridge || new URL(url).origin !== bridge.origin) {
       event.preventDefault();
       if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     }
@@ -269,6 +287,7 @@ async function boot() {
     openDir: path.join(userData(), 'opened'),
     editDir: path.join(userData(), 'edit-sessions'),
     libraryDir: () => settings.libraryDir || defaultLibraryDir(),
+    noLaunch: !app.isPackaged && process.env.XYNX_DESKTOP_NO_LAUNCH==='1',
     launch: async (file) => {
       const err = await shell.openPath(file);
       return err ? { launched: false, reason: err } : { launched: true, method: 'openPath' };
@@ -278,9 +297,19 @@ async function boot() {
   });
   log('bridge', bridge.origin);
 
+  function trustedEditor(event) {
+    try { return event.sender === mainWindow?.webContents && event.senderFrame?.routingId===event.sender.mainFrame?.routingId && event.senderFrame?.processId===event.sender.mainFrame?.processId && new URL(event.senderFrame.url).origin === bridge.origin; }
+    catch (_) { return false; }
+  }
+  const handler = (name,fn) => ipcMain.handle(name,(event,...args)=>{
+    if(!trustedEditor(event))throw new Error('내장 편집기에서만 요청할 수 있습니다');
+    return fn(...args);
+  });
+
   ipcMain.on('xynx:config', (event) => {
+    if(!trustedEditor(event)){event.returnValue=null;return;}
     event.returnValue = {
-      bridgeBase: bridge.origin,
+      workspaceVersion: 1, bridgeBase: bridge.origin,
       bridgeToken: bridge.token,
       version: VERSION,
       platform: process.platform,
@@ -289,13 +318,13 @@ async function boot() {
     };
   });
 
-  ipcMain.handle('xynx:info', () => ({
+  handler('xynx:info', () => ({
     version: VERSION, platform: process.platform, bridgeBase: bridge.origin,
     openDir: bridge.openDir, editDir: bridge.editDir,
     libraryDir: settings.libraryDir || defaultLibraryDir(), userDataDir: userData()
   }));
 
-  ipcMain.handle('xynx:pick-open-files', async () => {
+  handler('xynx:pick-open-files', async () => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: '열기',
       defaultPath: settings.lastOpenDir || app.getPath('documents'),
@@ -316,9 +345,13 @@ async function boot() {
     return out;
   });
 
-  ipcMain.handle('xynx:pick-library-folder', () => chooseLibraryFolder());
-  ipcMain.handle('xynx:open-app-folder', () => openFolder(userData()));
-  ipcMain.handle('xynx:open-library-folder', () => openFolder(settings.libraryDir || defaultLibraryDir()));
+  handler('xynx:pick-library-folder', () => chooseLibraryFolder());
+  handler('xynx:open-native-drop', (filename) => {
+    if(typeof filename !== 'string' || !path.isAbsolute(filename) || !/\.pptx$/i.test(filename)) return null;
+    return readOpenFile(filename);
+  });
+  handler('xynx:open-app-folder', () => openFolder(userData()));
+  handler('xynx:open-library-folder', () => openFolder(settings.libraryDir || defaultLibraryDir()));
 
   /* 클립보드는 웹 에디터의 슬라이드 복사·붙여넣기에 필요 — 나머지 권한은 막는다 */
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => {

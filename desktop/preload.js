@@ -11,7 +11,7 @@
  */
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 let config = {
   bridgeBase: '', bridgeToken: '', version: '', platform: process.platform,
@@ -46,8 +46,24 @@ function add(list, fn) {
   if (typeof fn === 'function') list.push(fn);
 }
 
+// Native-path association is granted only for a real user drop. The page never
+// receives a generic API that opens an arbitrary filesystem path.
+window.addEventListener('drop', (event) => {
+  if (!config.workspaceVersion || !event.isTrusted || !webUtils || event.target?.closest?.('.slide-item, .slide-cell')) return;
+  const file = event.dataTransfer?.files?.[0];
+  if (!file || !/\.pptx$/i.test(file.name)) return;
+  const filename = webUtils.getPathForFile(file);
+  if (!filename) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  const hint = document.getElementById('drop-hint'); if (hint) hint.hidden = true;
+  ipcRenderer.invoke('xynx:open-native-drop', filename).then((payload) => {
+    if (payload) for (const fn of fileHandlers) fn(payload);
+  }).catch(() => {});
+}, true);
+
 contextBridge.exposeInMainWorld('xynxDesktop', {
   isDesktop: true,
+  workspaceVersion: config.workspaceVersion || 0,
   platform: config.platform,
   version: config.version,
   bridgeBase: config.bridgeBase,
