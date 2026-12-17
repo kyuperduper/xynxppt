@@ -949,3 +949,18 @@ body:has(#notes-bar.open) .view-hint{opacity:0}
 .se-float[hidden]{display:none}
 .se-float:hover{background:#1a1f2b}
 .se-float::before{content:"";width:7px;height:7px;border-radius:50%;background:#FFC46B}
+
+/* Large deck: independent native one-slide flow. */
+.one-slide-dialog{color:var(--text);width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);margin:auto;padding:0}
+.one-slide-dialog::backdrop{background:rgba(5,6,10,.7);backdrop-filter:blur(3px)}
+.one-slide-dialog .modal-head b{font-size:15px}
+.one-slide-dialog .modal-head i,.one-slide-instruction{font-size:12px}
+.one-slide-dialog .modal-body{padding:7px 16px 14px}
+.one-slide-instruction{color:var(--muted);margin:10px 0}
+.one-slide-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--line-soft);padding:11px 0;font-size:12px;overflow-wrap:anywhere}
+.one-slide-row[hidden],#open-one-slide[hidden]{display:none}
+.one-slide-row input{background:var(--panel);border:1px solid var(--line-soft);color:inherit;border-radius:6px;padding:5px 8px;width:65px}
+#one-slide-job{border-top:1px solid var(--line-soft)}
+.one-slide-path{font-size:10px;color:var(--muted);overflow-wrap:anywhere;user-select:text;margin-bottom:9px}
+#one-slide-feedback{font-size:12px;min-height:1.4em;margin:8px 0 1px}
+#one-slide-feedback[data-state="error"]{color:#ffb3ba}

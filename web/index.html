@@ -51,6 +51,10 @@
             <span><b>새로 열기</b><i>지금 덱을 이 파일로 교체</i></span>
             <kbd>Ctrl O</kbd>
           </button>
+          <button id="open-one-slide" data-testid="open-one-slide" role="menuitem" hidden>
+            <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M11 8h2v8m-3 0h6"/></svg></span>
+            <span><b>큰 PPTX · 한 장만 편집</b><i>원본은 그대로, 선택한 장만 새 파일에 반영</i></span>
+          </button>
           <button data-open-mode="merge" data-testid="open-merge" role="menuitem">
             <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4.5" width="10" height="8" rx="1.4"/><rect x="11" y="10.5" width="10" height="9" rx="1.4"/><path d="M8 15.5v5M5.5 18h5" stroke-linecap="round"/></svg></span>
             <span><b>현재 덱에 슬라이드 추가</b><i>다른 .pptx의 장을 이 덱에 병합</i></span>
@@ -791,6 +795,34 @@
   </div>
   <button id="slide-edit-float" class="se-float" data-testid="slide-edit-float" hidden></button>
 
+  <dialog class="modal-card one-slide-dialog" id="one-slide-dialog" aria-labelledby="one-slide-title">
+    <div class="modal-head">
+      <div><b id="one-slide-title">큰 PPTX · 한 장만 편집</b><i>현재 덱은 바뀌지 않습니다. 원본과 별도로 수정본을 저장합니다.</i></div>
+      <button class="pop-x" id="one-slide-close" type="button" aria-label="닫기">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="one-slide-instruction">전체 슬라이드를 가져오지 않습니다. 페이지 번호를 고르고 PowerPoint에서 저장한 다음, 수정본을 새 이름으로 내보내세요.</p>
+      <div class="one-slide-row">
+        <span id="one-slide-source">아직 선택한 원본 없음</span>
+        <button type="button" class="txt-btn" id="one-slide-pick">PPTX 선택…</button>
+      </div>
+      <div class="one-slide-row" id="one-slide-selection" hidden>
+        <div><label for="one-slide-page">편집할 페이지</label> <input type="number" inputmode="numeric" id="one-slide-page" min="1" value="1" required> <span id="one-slide-count"></span></div>
+        <button type="button" class="btn-primary sm" id="one-slide-prepare">편집 파일 준비</button>
+      </div>
+      <div id="one-slide-job" hidden>
+        <p class="one-slide-instruction" id="one-slide-job-info"></p>
+        <details class="one-slide-path"><summary>편집 파일 위치</summary><div id="one-slide-path"></div></details>
+        <div class="row btns">
+          <button type="button" class="txt-btn" id="one-slide-launch">편집 파일 열기</button>
+          <button type="button" class="txt-btn" id="one-slide-check">저장 확인</button>
+          <button type="button" class="btn-primary sm" id="one-slide-export" disabled>새 PPTX로 내보내기…</button>
+        </div>
+      </div>
+      <p role="status" id="one-slide-feedback" aria-live="polite"></p>
+    </div>
+  </dialog>
+
   <!-- .pptx 불러오기 보고서 -->
   <div id="import-report-modal" class="modal" data-testid="import-report-modal" hidden>
     <div class="modal-card report-card">
@@ -959,6 +991,7 @@
 <script src="js/contextmenu.js"></script>
 <script src="js/app.js"></script>
 <script src="js/desktop.js"></script>
+<script src="js/one-slide.js"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol !== 'file:' && !window.xynxDesktop) {
     window.addEventListener('load', function () {

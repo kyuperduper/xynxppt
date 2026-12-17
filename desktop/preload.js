@@ -64,6 +64,14 @@ window.addEventListener('drop', (event) => {
 contextBridge.exposeInMainWorld('xynxDesktop', {
   isDesktop: true,
   workspaceVersion: config.workspaceVersion || 0,
+  oneSlide: config.oneSlideVersion ? Object.freeze({
+    status:()=>ipcRenderer.invoke('xynx:one-slide-status'),
+    pick:()=>ipcRenderer.invoke('xynx:one-slide-pick'),
+    prepare:(page)=>ipcRenderer.invoke('xynx:one-slide-prepare',page),
+    launch:()=>ipcRenderer.invoke('xynx:one-slide-launch'),
+    check:()=>ipcRenderer.invoke('xynx:one-slide-check'),
+    export:()=>ipcRenderer.invoke('xynx:one-slide-export')
+  }) : null,
   platform: config.platform,
   version: config.version,
   bridgeBase: config.bridgeBase,

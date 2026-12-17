@@ -12,6 +12,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const { createBridge, VERSION } = require('./bridge-core');
+const { prepareService, bindOneSlideIPC } = require('./native-one-slide');
 const { loadSettings, saveSettings } = require('./settings');
 
 const APP_ID = 'app.xynxppt.desktop';
@@ -126,6 +127,7 @@ function buildMenu() {
     label: '파일',
     submenu: [
       { label: '열기…', accelerator: 'CmdOrCtrl+O', click: () => sendCommand('open') },
+      { label: '큰 PPTX · 한 장만 편집…', click: () => sendCommand('one-slide') },
       { type: 'separator' },
       { label: 'PowerPoint로 열기', click: () => sendCommand('open-pptx') },
       { label: '이 슬라이드를 PowerPoint에서 편집', click: () => sendCommand('edit-slide') },
@@ -306,10 +308,14 @@ async function boot() {
     return fn(...args);
   });
 
+  const oneSlide=await prepareService(userData());
+  bindOneSlideIPC({handler,service:oneSlide,dialog,window:()=>mainWindow,
+    launch:(file)=>!app.isPackaged && process.env.XYNX_DESKTOP_NO_LAUNCH==='1'?'실행하지 않는 모드입니다.':shell.openPath(file)});
+
   ipcMain.on('xynx:config', (event) => {
     if(!trustedEditor(event)){event.returnValue=null;return;}
     event.returnValue = {
-      workspaceVersion: 1, bridgeBase: bridge.origin,
+      workspaceVersion: 1, oneSlideVersion: 1, bridgeBase: bridge.origin,
       bridgeToken: bridge.token,
       version: VERSION,
       platform: process.platform,

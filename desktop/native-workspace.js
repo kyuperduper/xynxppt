@@ -137,6 +137,7 @@ async function notes(zip, maps){
   return Array.from(body.matchAll(/<(?:[\w-]+:)?t(?:\s[^>]*)?>([^<]*)<\/(?:[\w-]+:)?t\s*>/g),m=>decode(m[1])).join('\n');
 }
 async function partHash(zip, name) {
+  if(typeof zip.partHash==='function')return zip.partHash(name);
   const f=zip.file(name);
   if(!f)return null;
   if(f._data&&f._data.uncompressedSize>MAX_ARCHIVE)throw E(413,'연결된 미디어가 너무 큽니다.');
@@ -320,4 +321,4 @@ async function createWorkspace(workRoot){
     },
   };
 }
-module.exports={createWorkspace,MAX_ARCHIVE,MAX_PROJECT};
+module.exports={createWorkspace,MAX_ARCHIVE,MAX_PROJECT,presentation,replacement,xml,relPart,rels,decode,attributes};

@@ -36,6 +36,8 @@
       "preload.js",
       "bridge-core.js",
       "native-workspace.js",
+      "native-one-slide.js",
+      "bounded-package.js",
       "library-index.js",
       "settings.js",
       "web-vendor.js",
