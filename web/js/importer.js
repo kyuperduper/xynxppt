@@ -505,7 +505,7 @@
     Object.keys(zip.files).forEach(function (path) {
       var f = zip.files[path];
       if (f.dir) return;
-      if (path.indexOf('ppt/media/') !== 0) return;
+      if (path.indexOf('ppt/media/') !== 0 || (ctx.onlyMedia && !ctx.onlyMedia[path])) return;
       var ext = (path.split('.').pop() || '').toLowerCase();
       var mime = MIME[ext];
       if (!mime) return;
@@ -1125,6 +1125,7 @@
     ctx.pxPerEmu = scale;
 
     slideOrder(ctx, pres, presRels).forEach(function (path, index) {
+      if (ctx.onlyPath && path !== ctx.onlyPath) return;
       var text = ctx.raw[path];
       if (!text) return;
       var root;
@@ -1139,6 +1140,7 @@
         notes: '',
         transition: 'none',
         /* 원본 출처 — 내보낼 때 이 슬라이드를 원본 XML 그대로 다시 쓸 수 있게 */
+        pptxSourceRequired: true,
         passthrough: ctx.archiveId ? { archiveId: ctx.archiveId, slidePath: path } : null
       };
       /* 이 슬라이드에서 보고할 것들 */
@@ -1188,9 +1190,11 @@
     return String(name || '가져온 프레젠테이션').replace(/\.(pptx|json)$/i, '').replace(/[-_]+/g, ' ').trim() || '가져온 프레젠테이션';
   }
 
-  function prepare(zip, name) {
+  function prepare(zip, name, opts) {
+    opts = opts || {};
     /* pre-read the small XML parts so the parser can stay synchronous */
     var wanted = Object.keys(zip.files).filter(function (p) {
+      if (opts.onlyPath && /^ppt\/slides\/slide[^/]+\.xml$/.test(p) && p !== opts.onlyPath) return false;
       return /\.rels$/.test(p) ||
         /^ppt\/(presentation|presProps|viewProps)\.xml$/.test(p) ||
         /^ppt\/slides\/slide\d+\.xml$/.test(p) ||
@@ -1207,6 +1211,18 @@
     });
     return Promise.all(jobs).then(function () {
       var ctx = { zip: zip, raw: raw, relsCache: {}, media: {}, theme: {}, themeFonts: {}, title: '', rep: newReport(name), repCur: null };
+      if (opts.onlyPath) {
+        ctx.onlyPath = opts.onlyPath; ctx.onlyMedia = {};
+        Object.keys(raw).filter(function (p) {
+          return p === relsPathFor(opts.onlyPath) || /^ppt\/(slideLayouts|slideMasters)\/_rels\//.test(p);
+        }).forEach(function (p) {
+          var part = p.replace(/\/_rels\//, '/').replace(/\.rels$/, '');
+          var refs = readRels(zip, part, ctx);
+          Object.keys(refs).forEach(function (id) {
+            if (!refs[id].external) ctx.onlyMedia[resolveTarget(part, refs[id].target)] = true;
+          });
+        });
+      }
       var themePath = Object.keys(raw).filter(function (p) { return /^ppt\/theme\/theme\d+\.xml$/.test(p); }).sort()[0];
       if (themePath) {
         try {
@@ -1229,7 +1245,8 @@
     });
   }
 
-  function importArrayBuffer(buffer, name) {
+  function importArrayBuffer(buffer, name, opts) {
+    opts = opts || {};
     if (typeof JSZip === 'undefined') {
       return Promise.reject(new Error('JSZip을 불러오지 못했습니다 (vendor/jszip.min.js)'));
     }
@@ -1238,8 +1255,8 @@
       if (!zip.file('ppt/presentation.xml')) {
         throw new Error('.pptx 파일이 아닙니다 — ppt/presentation.xml이 없어요');
       }
-      return storeArchive(buffer, name).then(function (arc) {
-        return prepare(zip, name).then(function (ctx) {
+      return (opts.archiveId ? Promise.resolve({ id: opts.archiveId }) : storeArchive(buffer, name)).then(function (arc) {
+        return prepare(zip, name, opts).then(function (ctx) {
           ctx.archiveId = arc.id;
           ctx.archiveError = arc.reason || '';
           var pres = parseXml(ctx.raw['ppt/presentation.xml']);
@@ -1248,6 +1265,12 @@
           if (!doc.slides.length) throw new Error('슬라이드를 찾지 못했습니다');
           var normalized = FD.model.normalize(doc);
           attachSources(normalized, arc.id);
+          if (arc.id && /^native_/.test(arc.id) && !opts.onlyPath) {
+            normalized.nativeSource = arc.id;
+            normalized.nativeSlidePaths = slideOrder(ctx, pres, presRels);
+            normalized.nativeSlideSize = {w:normalized.slideW,h:normalized.slideH};
+            if (normalized.nativeSlidePaths.length !== normalized.slides.length) throw new Error('원본 슬라이드를 모두 읽을 수 없어 열기를 중단했습니다');
+          }
           var report = finalizeReport(ctx, doc);
           return {
             doc: normalized, stats: countsOf(doc), report: report,
@@ -1263,6 +1286,7 @@
   /* 원본 .pptx 바이트를 IndexedDB 에 보관하고 그 id 를 돌려준다 (실패해도 불러오기는 계속) */
   function storeArchive(buffer, name) {
     if (!FD.store || !FD.store.ptPut) return Promise.resolve({ id: null, reason: '' });
+    if (FD.store.hasNativeWorkspace) return FD.store.saveNativeArchive(buffer, name).then(function (row) { return { id: row.id, reason: '' }; });
     var limit = FD.store.PTX_MAX_BYTES || 0;
     var bytes = (buffer instanceof Uint8Array) ? buffer : null;
     var size = bytes ? bytes.length : (buffer && buffer.byteLength) || 0;
@@ -1314,13 +1338,14 @@
    *     → 이후 전체 덱을 내보낼 때도 PowerPoint 에서 고친 SmartArt·서식·애니메이션이 원본 XML 그대로 나간다.
    *   · 한 번의 tx() 라서 Ctrl+Z 로 통째로 되돌아간다(되돌리면 예전 passthrough 도 함께 돌아온다).
    */
-  function replaceSlideFromPptx(index, arrayBuffer, name) {
+  function replaceSlideFromPptx(index, arrayBuffer, name, opts) {
+    opts = opts || {};
     var doc = FD.model.doc;
     var at = (typeof index === 'number' && index >= 0) ? index : FD.model.indexOfSlide(FD.state.currentSlideId);
     var target = doc && doc.slides[at];
     if (!target) return Promise.reject(new Error('교체할 슬라이드를 찾을 수 없습니다'));
     if (!arrayBuffer) return Promise.reject(new Error('파일을 읽을 수 없습니다'));
-    return importArrayBuffer(arrayBuffer, name || 'slide.pptx').then(function (res) {
+    return importArrayBuffer(arrayBuffer, name || 'slide.pptx', opts).then(function (res) {
       var incoming = res.doc.slides[0];
       if (!incoming) throw new Error('이 .pptx에서 슬라이드를 찾지 못했습니다');
       /* 슬라이드 크기(비율)가 다르면 좌표가 어긋난다 — 그대로 넣지 않고 알린다 */
@@ -1331,6 +1356,11 @@
           (doc.aspect || '16:9') + ')과 비율이 달라 그대로 넣을 수 없습니다');
       }
       var src = incoming.passthrough || null;
+      if ((opts.archiveId || target.pptxSourceRequired || target.passthrough) && !src) throw new Error('원본 자료를 읽지 못해 슬라이드를 바꾸지 않았습니다.');
+      return Promise.resolve(opts.beforeApply ? opts.beforeApply() : null).then(function () {
+      if (FD.model.doc !== doc || FD.model.slide(target.id) !== target || (opts.digest && FD.passthrough.digestSlide(target) !== opts.digest)) {
+        throw new Error('이 슬라이드나 덱이 편집 중 변경되었습니다. 자동 반영하지 않았습니다.');
+      }
       var slideId = target.id;
       FD.model.tx(function () {
         var live = FD.model.slide(slideId);
@@ -1341,6 +1371,13 @@
         live.transition = incoming.transition || 'none';
         if (src && src.archiveId && src.slidePath) {
           live.passthrough = { archiveId: src.archiveId, slidePath: src.slidePath };
+          live.pptxSourceRequired = true;
+          if (opts.baseArchiveId && doc.nativeSource === opts.baseArchiveId) {
+            doc.nativeSource = opts.archiveId;
+            doc.slides.forEach(function (slide) {
+              if (slide.passthrough && slide.passthrough.archiveId === opts.baseArchiveId) slide.passthrough.archiveId = opts.archiveId;
+            });
+          }
         } else {
           delete live.passthrough;
         }
@@ -1348,7 +1385,7 @@
       /* commit 의 컴포넌트 동기화까지 끝난 상태에서 해시를 남긴다 (내보내기 판정과 같은 기준) */
       var live = FD.model.slide(slideId) || target;
       if (live.passthrough && FD.passthrough) live.passthrough.digest = FD.passthrough.digestSlide(live);
-      FD.model.saveNow();
+      var durable = FD.model.saveNow();
       FD.state.currentSlideId = slideId;
       FD.state.selection = [];
       FD.state.slideSelection = [slideId];
@@ -1365,8 +1402,9 @@
         report: rep,
         simplified: rep ? rep.counts.simplified : 0,
         approximated: rep ? rep.counts.approximated : 0,
-        skipped: rep ? rep.counts.skipped : 0
+        skipped: rep ? rep.counts.skipped : 0, durable: opts.archiveId ? durable : undefined
       };
+      });
     });
   }
 
@@ -1422,10 +1460,10 @@
     importBase64: function (b64, name) {
       return importArrayBuffer(base64ToBuffer(b64), name || '가져온 프레젠테이션.pptx');
     },
-    importFile: function (file) {
+    importFile: function (file, opts) {
       var self = this;
       return readFileBuffer(file).then(function (buf) {
-        return self.importArrayBuffer(buf, file.name);
+        return self.importArrayBuffer(buf, file.name, opts);
       });
     },
     readFileBuffer: readFileBuffer,
@@ -1459,7 +1497,7 @@
       /* 병합·열기 직전 상태를 복구 기록에 남긴다 */
       FD.model.snapshotBefore(mode === 'merge' ? 'PPTX 병합 전 · ' + file.name : 'PPTX 열기 전 · ' + file.name,
         mode === 'merge' ? '슬라이드를 합치기 직전' : '연 문서로 교체하기 직전');
-      return this.importFile(file).then(function (res) {
+      return this.importFile(file, opts).then(function (res) {
         var applied = applyDoc(res.doc, mode);
         var warn = (res.archive && res.archive.error) ? ' · ' + res.archive.error : '';
         if (mode === 'merge') {

@@ -476,7 +476,24 @@
       opts = opts || {};
       var self = this;
       var doc = opts.doc || FD.model.doc;
+      if (!opts.noPassthrough && doc.nativeSource && FD.store.hasNativeWorkspace) {
+        var order = doc.nativeSlidePaths || [];
+        var size = doc.nativeSlideSize;
+        var exact = (!size || (size.w === doc.slideW && size.h === doc.slideH)) && order.length === doc.slides.length && doc.slides.every(function (slide, index) {
+          return slide.passthrough && slide.passthrough.archiveId === doc.nativeSource && slide.passthrough.slidePath === order[index]
+            && FD.passthrough.digestSlide(slide) === slide.passthrough.digest;
+        });
+        if (!exact) return Promise.reject(new Error('현재 편집을 원본 패키지 그대로 내보낼 수 없습니다. 원본을 다시 열거나 “전체 새로 생성”을 명시적으로 선택하세요.'));
+        return FD.store.verifyNativeArchive(doc.nativeSource).then(function () {
+          return FD.store.nativeArchive(doc.nativeSource, true);
+        }).then(function (blob) {
+          return { blob: blob, summary: { total: order.length, preserved: order.length, rebuilt: 0, exact: true } };
+        });
+      }
       return FD.passthrough.prepare(doc, opts).then(function (ctx) {
+        if (!opts.noPassthrough && (ctx.summary.reasons.missing || ctx.items.some(function (item) {
+          return item.slide.pptxSourceRequired && !item.archiveId;
+        }))) throw new Error('원본 PPTX 자료를 읽을 수 없어 보존 내보내기를 중단했습니다. 원본을 다시 열거나 “전체 새로 생성”을 선택하세요.');
         var built = buildPresentation({ doc: doc, emuPerPx: ctx.emuPerPx, layoutSize: ctx.layoutSize });
         return built.pptx.write({ outputType: 'blob' }).then(function (blob) {
           return pptxPost.run(blob, built.plan);
@@ -488,14 +505,7 @@
             });
           }
           return FD.passthrough.merge(blob, ctx).catch(function (err) {
-            /* 병합이 깨지면 전체 다시 생성으로 내려간다 — 내보내기 자체는 막지 않는다 */
-            console.warn('passthrough merge failed — falling back to a full rebuild', err);
-            var summary = Object.assign({}, ctx.summary, {
-              preserved: 0, rebuilt: ctx.summary.total, fallback: String((err && err.message) || err)
-            });
-            return self.buildPackage({ noPassthrough: true, doc: doc }).then(function (plain) {
-              return { blob: plain.blob, summary: summary };
-            });
+            throw new Error('원본을 병합하지 못해 보존 내보내기를 중단했습니다. 필요하면 “전체 새로 생성”을 선택하세요. ' + ((err && err.message) || ''));
           });
         });
       });

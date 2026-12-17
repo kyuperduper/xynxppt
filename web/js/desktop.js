@@ -15,6 +15,7 @@
 
   var pending = [];
   var booted = false;
+  var opening = Promise.resolve();
 
   function whenReady(fn) {
     if (booted || window.FigDeck) { booted = true; return fn(); }
@@ -27,9 +28,15 @@
 
   /* ── 파일 열기 ─────────────────────────────────────────────── */
 
-  function openPayload(payload) {
+  function openPayload(payload, mode) {
     if (!payload || !payload.name) return;
     whenReady(function () {
+      if (payload.archiveId) {
+        opening = opening.then(function () { return FD.store.nativeArchive(payload.archiveId, true); }).then(function (blob) {
+          return FD.importer.openFile(new File([blob], payload.name), { archiveId: payload.archiveId, mode: mode });
+        }).then(function () { FD.view.render(); FD.view.fit(); }).catch(function (e) { toast(e.message || '원본을 열지 못했습니다', true); });
+        return;
+      }
       var data;
       if (payload.text != null) data = payload.text;
       else if (payload.data != null) data = payload.data instanceof ArrayBuffer ? payload.data : new Uint8Array(payload.data);
@@ -48,7 +55,7 @@
     whenReady(function () {
       var list = pending.slice();
       pending.length = 0;
-      list.forEach(openPayload);
+      list.forEach(function(payload){openPayload(payload);});
     });
   }
 
@@ -58,11 +65,18 @@
 
   /* ── 메뉴 명령 ─────────────────────────────────────────────── */
 
+  window.FD.desktopOpenFiles = function(mode){
+    return desktop.pickOpenFiles().then(function(files){
+      (files || []).forEach(function(payload){ openPayload(payload,mode); });
+    }).catch(function(e){ toast(e.message || '파일 창을 열지 못했어요',true); });
+  };
+
   function editCurrentSlide() {
     var st = window.FigDeck.getState();
     var at = window.FigDeck.slideIndex(st.currentSlideId);
-    return window.FigDeck.localBridge.startSlideEdit(at).then(function () {
-      toast('PowerPoint를 열었어요 — 저장(Ctrl+S)하면 슬라이드 ' + (at + 1) + '에 자동 반영됩니다');
+    return window.FigDeck.localBridge.startSlideEdit(at).then(function (res) {
+      toast(res.launch && res.launch.launched ? 'PowerPoint에 편집 파일을 열었어요 — 저장하면 변경을 검토합니다'
+        : '편집 파일 준비 완료 · PowerPoint 실행은 확인되지 않았습니다', !(res.launch && res.launch.launched));
     }).catch(function (e) {
       if (!FD.localBridge.isConnected()) FD.localBridge.openHelp();
       toast((e && e.message) || 'PowerPoint 편집을 시작하지 못했어요', true);
@@ -73,9 +87,7 @@
     desktop.onCommand(function (command) {
       whenReady(function () {
         if (command === 'open') {
-          desktop.pickOpenFiles().then(function (files) {
-            (files || []).forEach(openPayload);
-          }).catch(function (e) { toast((e && e.message) || '파일 창을 열지 못했어요', true); });
+          FD.desktopOpenFiles('replace');
           return;
         }
         if (command === 'open-pptx') {

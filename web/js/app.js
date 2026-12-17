@@ -109,7 +109,9 @@
       return FD.localBridge.probe().then(function () {
         return FD.localBridge.startSlideEdit(at);
       }).then(function (r) {
-        FD.toast('PowerPoint를 열었어요 — 저장(Ctrl+S)하면 슬라이드 ' + (at + 1) + '에 자동 반영됩니다');
+        var launched = r && r.launch && r.launch.launched;
+        FD.toast(launched ? 'PowerPoint에 편집 파일을 열었어요 — 저장하면 변경을 검토합니다'
+          : '편집 파일 준비 완료 · PowerPoint 실행은 확인되지 않았습니다', !launched);
         return r;
       }).catch(function (e) {
         if (!FD.localBridge.isConnected()) {
@@ -395,6 +397,10 @@
 
   /* Ctrl+O / 새로 열기 — .pptx 파일 선택창 (병합은 merge 입력) */
   function openFileDialog(mode) {
+    if (FD.desktopOpenFiles && FD.store.hasNativeWorkspace) {
+      FD.desktopOpenFiles(mode);
+      return true;
+    }
     var input = document.getElementById(mode === 'merge' ? 'file-merge-pptx' : 'file-open-pptx');
     if (input) input.click();
     return !!input;

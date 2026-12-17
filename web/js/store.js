@@ -31,6 +31,24 @@
   var PTX_MAX_BYTES = 24 * 1024 * 1024;        /* 한 파일 */
   var PTX_MAX_TOTAL = 64 * 1024 * 1024;        /* 전체 */
 
+  var native = window.xynxDesktop && window.xynxDesktop.workspaceVersion === 1 ? window.xynxDesktop : null;
+  function nativeFetch(route,opts){
+    opts=opts||{};
+    return fetch(native.bridgeBase+'/workspace/'+route,Object.assign({},opts,{
+      redirect:'error',cache:'no-store',
+      headers:Object.assign({'X-Xynx-Token':native.bridgeToken},opts.headers||{})
+    })).then(function(res){
+      if(res.ok)return res;
+      return res.json().catch(function(){return {};}).then(function(error){
+        var problem=new Error(error.error||'로컬 원본 보관 또는 저장소 읽기에 실패했습니다 ('+res.status+')');
+        problem.status=res.status; throw problem;
+      });
+    });
+  }
+  function nativeJson(route,opts){return nativeFetch(route,opts).then(function(res){return res.json();});}
+  function nativeState(k){return /^(?:doc|doc\.meta|snap\.[a-zA-Z0-9_.-]{1,96})$/.test(k);}
+  function jsonOpts(method,body){return {method:method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};}
+
   function promisify(request) {
     return new Promise(function (resolve, reject) {
       request.onsuccess = function () { resolve(request.result); };
@@ -93,7 +111,7 @@
     /* one-time move of a deck saved by the localStorage version */
     migrate: function () {
       var self = this;
-      if (this.mode !== 'idb') return Promise.resolve(false);
+      if (native || this.mode !== 'idb') return Promise.resolve(false);
       return this.read('doc').then(function (res) {
         if (res.status !== 'not_found') return false;      /* 문서가 있거나 읽지 못했으면 건드리지 않는다 */
         var raw = null;
@@ -120,6 +138,9 @@
     /* ───────────── primitive reads: ok / not_found / error ───────────── */
     read: function (key) {
       var self = this;
+      if(native&&nativeState(key))return nativeJson('state/'+encodeURIComponent(key)).catch(function(error){
+        self.lastError=error.message;return {status:'error',value:null,error:error.message};
+      });
       if (this.mode !== 'idb' || !this.db) return this._localRead(key);
       return new Promise(function (resolve) {
         var tx, req;
@@ -172,6 +193,7 @@
     },
 
     set: function (key, value) {
+      if(native&&nativeState(key))return nativeJson('state/'+encodeURIComponent(key),jsonOpts('PUT',value)).then(function(){return true;});
       if (this.mode !== 'idb' || !this.db) return this._localSet(key, value);
       var self = this;
       try {
@@ -192,6 +214,7 @@
     },
 
     del: function (key) {
+      if(native&&nativeState(key))return nativeJson('state/'+encodeURIComponent(key),{method:'DELETE'}).then(function(){return true;});
       if (this.mode !== 'idb' || !this.db) {
         try { window.localStorage.removeItem('fd.' + key); } catch (e) { /* ignore */ }
         return Promise.resolve(true);
@@ -260,6 +283,14 @@
       var docId = doc.docId || (doc.docId = FD.uid('doc_'));
       var base = this.docMeta || { docId: null, rev: 0 };
       var force = !!opts.force;
+      if(native)return nativeJson('project',jsonOpts('PUT',{doc:doc,baseRev:base.rev||0,force:force})).then(function(saved){
+        self.docMeta={docId:saved.docId,rev:saved.rev};self.lastSave=saved;doc.rev=saved.rev;return saved;
+      },function(error){
+        if(error.status===409)return self.addSnapshot(doc,{kind:'conflict',label:'로컬 저장 충돌 사본',reason:error.message}).then(function(copy){
+          return {status:'conflict',copy:copy,error:error.message};
+        },function(){return {status:'conflict',copy:null,error:error.message};});
+        return {status:'error',error:error.message};
+      });
 
       return this.read(DOC_META).then(function (metaRes) {
         if (metaRes.status === 'error' && !force) {
@@ -466,9 +497,20 @@
      * 문서와 분리된 스토어에 바이트를 그대로 둔다. 실패해도 편집·저장은 계속 된다.
      * 반환: {status:'ok'} | {status:'unavailable'|'too-large'|'error', error} */
     PTX_MAX_BYTES: PTX_MAX_BYTES,
+    hasNativeWorkspace: !!native,
+    nativeArchive: function (id,asBlob) {
+      return nativeFetch('archive/'+encodeURIComponent(id)).then(function(res){return asBlob?res.blob():res.arrayBuffer();});
+    },
+    verifyNativeArchive: function (id) { return nativeJson('archive/'+encodeURIComponent(id)+'/verify'); },
+    saveNativeArchive: function (bytes,name) {
+      return nativeJson('archive',{
+        method:'POST',body:bytes,headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          'X-Filename':encodeURIComponent(name||'document.pptx')}
+      });
+    },
 
     ptAvailable: function () {
-      return this.mode === 'idb' && !!this.db && this.db.objectStoreNames.contains(PTX_STORE);
+      return !!native || (this.mode === 'idb' && !!this.db && this.db.objectStoreNames.contains(PTX_STORE));
     },
 
     _ptStore: function (mode) {
@@ -532,6 +574,7 @@
 
     ptGet: function (id) {
       if (!id) return Promise.resolve(null);
+      if (native&&/^native_/.test(id))return this.nativeArchive(id).then(function(bytes){return {id:id,bytes:bytes};});
       var os = this._ptStore('readonly');
       if (!os) return Promise.resolve(null);
       return new Promise(function (resolve) {
