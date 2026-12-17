@@ -42,42 +42,42 @@
         <button class="file-btn caret" id="btn-open-menu" data-testid="btn-open-menu"
                 aria-haspopup="menu" aria-expanded="false" aria-label="열기 옵션">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>
-          <span class="fb-tip tip-left" role="tooltip">열기 옵션 — 병합 · JSON 불러오기</span>
+          <span class="fb-tip tip-left" role="tooltip">열기 옵션</span>
         </button>
         <div id="open-menu" class="popover open-menu" hidden role="menu" aria-label="열기 옵션">
           <div class="pm-head">열기</div>
           <button data-open-mode="replace" data-testid="open-replace" role="menuitem">
             <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M6 3.5h7l4.5 4.5v6"/><path d="M13 3.5V8h4.5"/><path d="M6 3.5v17h5"/></svg></span>
-            <span><b>새로 열기</b><i>지금 덱을 이 파일로 교체</i></span>
+            <span><b>현재 덱 교체…</b></span>
             <kbd>Ctrl O</kbd>
           </button>
           <button id="open-one-slide" data-testid="open-one-slide" role="menuitem" hidden>
             <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M11 8h2v8m-3 0h6"/></svg></span>
-            <span><b>큰 PPTX · 한 장만 편집</b><i>원본은 그대로, 선택한 장만 새 파일에 반영</i></span>
+            <span><b>PPTX 한 장 편집…</b></span>
           </button>
           <button data-open-mode="merge" data-testid="open-merge" role="menuitem">
             <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4.5" width="10" height="8" rx="1.4"/><rect x="11" y="10.5" width="10" height="9" rx="1.4"/><path d="M8 15.5v5M5.5 18h5" stroke-linecap="round"/></svg></span>
-            <span><b>현재 덱에 슬라이드 추가</b><i>다른 .pptx의 장을 이 덱에 병합</i></span>
+            <span><b>현재 덱에 슬라이드 추가…</b></span>
           </button>
           <div class="pm-sep"></div>
           <button data-open-json data-testid="open-json" role="menuitem">
             <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 6.5h6l2 2.5h9v9.5h-17z"/><path d="M12 12.5v4.5M9.8 14.7 12 12.5l2.2 2.2"/></svg></span>
-            <span><b>JSON 프로젝트 불러오기</b><i>편집 가능한 .json 원본으로 열기</i></span>
+            <span><b>JSON 프로젝트 열기…</b></span>
           </button>
           <div class="pm-sep"></div>
           <button data-open-recovery data-testid="open-recovery" role="menuitem">
             <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4.5V10h5.5"/><path d="M12 8v4.5l3 1.6"/></svg></span>
-            <span><b>복구 기록 열기</b><i>가져오기·불러오기 직전 상태로 돌아가기</i></span>
+            <span><b>복구 기록 열기</b></span>
           </button>
           <div class="pm-sep"></div>
           <button data-open-find data-testid="open-find" role="menuitem">
             <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l4.5 4.5"/></svg></span>
-            <span><b>찾기 · 바꾸기</b><i>전체 슬라이드의 텍스트·표·노트에서 찾기</i></span>
+            <span><b>찾기 · 바꾸기</b></span>
             <kbd>Ctrl H</kbd>
           </button>
           <button data-open-report data-testid="open-report" role="menuitem">
             <span class="pm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M6 3.5h8L18 7.5v13H6z"/><path d="M9 10h6M9 13h6M9 16h4"/></svg></span>
-            <span><b>불러오기 보고서</b><i>마지막으로 연 .pptx에서 단순화·건너뛴 항목</i></span>
+            <span><b>불러오기 보고서</b></span>
           </button>
         </div>
       </div>
@@ -796,31 +796,60 @@
   <button id="slide-edit-float" class="se-float" data-testid="slide-edit-float" hidden></button>
 
   <dialog class="modal-card one-slide-dialog" id="one-slide-dialog" aria-labelledby="one-slide-title">
-    <div class="modal-head">
-      <div><b id="one-slide-title">큰 PPTX · 한 장만 편집</b><i>현재 덱은 바뀌지 않습니다. 원본과 별도로 수정본을 저장합니다.</i></div>
-      <button class="pop-x" id="one-slide-close" type="button" aria-label="닫기">×</button>
-    </div>
-    <div class="modal-body">
-      <p class="one-slide-instruction">전체 슬라이드를 가져오지 않습니다. 페이지 번호를 고르고 PowerPoint에서 저장한 다음, 수정본을 새 이름으로 내보내세요.</p>
-      <div class="one-slide-row">
-        <span id="one-slide-source">아직 선택한 원본 없음</span>
-        <button type="button" class="txt-btn" id="one-slide-pick">PPTX 선택…</button>
+    <header class="modal-head">
+      <h2 id="one-slide-title">PPTX 한 장 편집</h2>
+      <button class="pop-x" id="one-slide-close" type="button" aria-label="닫기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div class="one-slide-body">
+      <div class="one-slide-file" id="one-slide-file" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h7l4.5 4.5v12.5H6zM13 3.5V8h4.5"/><path d="M8.5 11.5h6.5v4.8H8.5z"/></svg>
+        <div><span>원본 PPTX</span><strong id="one-slide-source"></strong></div>
+        <span id="one-slide-source-meta"></span>
+        <button type="button" class="one-slide-quiet" id="one-slide-change-source" aria-label="원본 PPTX 바꾸기">바꾸기…</button>
       </div>
-      <div class="one-slide-row" id="one-slide-selection" hidden>
-        <div><label for="one-slide-page">편집할 페이지</label> <input type="number" inputmode="numeric" id="one-slide-page" min="1" value="1" required> <span id="one-slide-count"></span></div>
-        <button type="button" class="btn-primary sm" id="one-slide-prepare">편집 파일 준비</button>
+      <div class="one-slide-canvas" id="one-slide-empty">
+        <svg class="one-slide-mark" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="7" width="23" height="18" rx="2"/><path d="M9.5 20V12h4.2v8m-4.2-4h4.2m3-4h6.8m-6.8 4h4.5m-4.5 4h6.8"/></svg>
+        <span>선택한 원본 없음</span>
       </div>
-      <div id="one-slide-job" hidden>
-        <p class="one-slide-instruction" id="one-slide-job-info"></p>
-        <details class="one-slide-path"><summary>편집 파일 위치</summary><div id="one-slide-path"></div></details>
-        <div class="row btns">
-          <button type="button" class="txt-btn" id="one-slide-launch">편집 파일 열기</button>
-          <button type="button" class="txt-btn" id="one-slide-check">저장 확인</button>
-          <button type="button" class="btn-primary sm" id="one-slide-export" disabled>새 PPTX로 내보내기…</button>
+      <form class="one-slide-canvas" id="one-slide-selection" hidden>
+        <label for="one-slide-page">편집할 슬라이드</label>
+        <div class="one-slide-number">
+          <input type="number" inputmode="numeric" id="one-slide-page" min="1" value="1" required aria-describedby="one-slide-count">
+          <span id="one-slide-count"></span>
         </div>
+      </form>
+      <div class="one-slide-canvas" id="one-slide-job" hidden>
+        <span>편집 슬라이드</span>
+        <div class="one-slide-number" id="one-slide-job-info"></div>
+        <span id="one-slide-job-state"></span>
       </div>
-      <p role="status" id="one-slide-feedback" aria-live="polite"></p>
+      <p role="status" id="one-slide-feedback" aria-live="polite" aria-atomic="true"></p>
     </div>
+    <footer class="one-slide-footer">
+      <div class="one-slide-actions">
+        <div class="one-slide-secondary" id="one-slide-secondary">
+          <button type="button" id="one-slide-change-page" class="one-slide-action" hidden>다른 장 선택</button>
+          <button type="button" id="one-slide-keep-page" class="one-slide-action" hidden>현재 장 계속</button>
+          <button type="button" id="one-slide-launch" class="one-slide-action" hidden>PowerPoint 열기</button>
+          <button type="button" id="one-slide-check" class="one-slide-action" hidden>저장 확인</button>
+          <button type="button" id="one-slide-export" class="one-slide-action" hidden disabled>새 PPTX 저장…</button>
+          <button type="submit" form="one-slide-selection" id="one-slide-prepare" class="one-slide-action" hidden>편집 파일 준비</button>
+          <button type="button" id="one-slide-pick" class="one-slide-action">원본 선택…</button>
+        </div>
+        <div id="one-slide-primary" class="one-slide-primary"></div>
+      </div>
+      <details class="one-slide-help" id="one-slide-help">
+        <summary id="one-slide-help-title">작업 정보</summary>
+        <div>
+          <p>현재 열린 덱과 원본 PPTX는 바뀌지 않습니다. PowerPoint에서 한 장을 편집하고 저장한 뒤 <b>저장 확인</b>을 누르세요. 편집본은 새 이름으로만 저장됩니다.</p>
+          <p id="one-slide-source-detail" hidden>원본 · <code id="one-slide-source-name"></code></p>
+          <p id="one-slide-text-only" hidden>PowerPoint가 정리한 서식은 가져오지 않고, 확인된 텍스트 수정만 반영했습니다.</p>
+          <div id="one-slide-file-details" hidden><span id="one-slide-file-label"></span><code id="one-slide-path"></code></div>
+        </div>
+      </details>
+    </footer>
   </dialog>
 
   <!-- .pptx 불러오기 보고서 -->

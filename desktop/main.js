@@ -127,7 +127,7 @@ function buildMenu() {
     label: '파일',
     submenu: [
       { label: '열기…', accelerator: 'CmdOrCtrl+O', click: () => sendCommand('open') },
-      { label: '큰 PPTX · 한 장만 편집…', click: () => sendCommand('one-slide') },
+      { label: 'PPTX 한 장 편집…', click: () => sendCommand('one-slide') },
       { type: 'separator' },
       { label: 'PowerPoint로 열기', click: () => sendCommand('open-pptx') },
       { label: '이 슬라이드를 PowerPoint에서 편집', click: () => sendCommand('edit-slide') },
