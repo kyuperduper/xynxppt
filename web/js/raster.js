@@ -16,13 +16,13 @@
     ctx.closePath();
   }
 
-  function shapePath(ctx, shape, x, y, w, h) {
+  function shapePath(ctx, shape, x, y, w, h, adj) {
     if (shape === 'ellipse') {
       ctx.beginPath();
       ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
       return;
     }
-    var pts = FD.shapePoints(shape || 'rect');
+    var pts = FD.shapePoints(shape || 'rect', w, h, adj);
     ctx.beginPath();
     pointsToPath(ctx, pts, x, y, w, h);
     ctx.closePath();
@@ -266,7 +266,7 @@
         }
       } else {
         applyShadow(ctx, el);
-        shapePath(ctx, shape, x, y, el.w, el.h);
+        shapePath(ctx, shape, x, y, el.w, el.h, el.arrowAdjust);
         ctx.fillStyle = el.fillType === 'gradient' ? gradientFor(ctx, el, x, y, el.w, el.h) : (FD.normHex(el.fill) || 'rgba(0,0,0,0)');
         if (el.fillType === 'gradient' || el.fill) ctx.fill();
         clearShadow(ctx);
@@ -290,11 +290,20 @@
     } else if (el.type === 'image' && el.src) {
       var img = images && images[el.src];
       if (img) {
-        if (radiusOf(el)) {
-          roundRectPath(ctx, x, y, el.w, el.h, el.radius || 0);
-          ctx.clip();
-        }
-        ctx.drawImage(img, x, y, el.w, el.h);
+        ctx.beginPath();
+        var mask=FD.pictureMask(el);
+        if (mask) mask.forEach(function(op){
+          if (op[0]==='Z') {ctx.closePath();return;}
+          var args=op.slice(1).map(function(n,i){return i%2 ? y+el.h*(el.flipY?1-n:n) : x+el.w*(el.flipX?1-n:n);});
+          ctx[({M:'moveTo',L:'lineTo',C:'bezierCurveTo',Q:'quadraticCurveTo'})[op[0]]].apply(ctx,args);
+        });
+        else if (el.pptxEllipse) ctx.ellipse(x+el.w/2,y+el.h/2,el.w/2,el.h/2,0,0,Math.PI*2);
+        else roundRectPath(ctx,x,y,el.w,el.h,el.radius || 0);
+        ctx.clip();
+        ctx.translate(x+(el.flipX?el.w:0),y+(el.flipY?el.h:0));
+        ctx.scale(el.flipX?-1:1,el.flipY?-1:1);
+        var box=FD.cropRect(el);
+        ctx.drawImage(img,box.x*el.w,box.y*el.h,box.w*el.w,box.h*el.h);
       }
     } else if (el.type === 'table') {
       ctx.restore();

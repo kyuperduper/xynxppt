@@ -62,8 +62,15 @@ window.FD = window.FD || {};
   };
 
   /* ---------- shape geometry (unit box 0..1) ---------- */
-  FD.shapePoints = function (shape) {
+  FD.shapePoints = function (shape, w, h, adj) {
     switch (shape) {
+      case 'rightArrow': {
+        var headUnit = Number.isFinite(adj?.adj2) ? adj.adj2/100000 : .5;
+        var head = FD.clamp(headUnit*(w && h ? Math.min(w,h)/w : 1),0,1);
+        var shaft = FD.clamp(Number.isFinite(adj?.adj1) ? adj.adj1/100000 : .5,0,1);
+        var top = (1-shaft)/2, bottom = 1-top;
+        return [[0,top],[1-head,top],[1-head,0],[1,.5],[1-head,1],[1-head,bottom],[0,bottom]];
+      }
       case 'triangle': return [[0.5, 0], [1, 1], [0, 1]];
       case 'diamond': return [[0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5]];
       case 'pentagon': return [[0.5, 0], [0.98, 0.37], [0.81, 1], [0.19, 1], [0.02, 0.37]];
@@ -80,14 +87,43 @@ window.FD = window.FD || {};
       default: return [[0, 0], [1, 0], [1, 1], [0, 1]];
     }
   };
-  FD.clipPath = function (shape) {
+  FD.clipPath = function (shape, w, h, adj) {
     if (!shape || shape === 'rect') return '';
-    return 'polygon(' + FD.shapePoints(shape).map(function (p) {
+    return 'polygon(' + FD.shapePoints(shape, w, h, adj).map(function (p) {
       return (FD.round(p[0] * 100, 2) + '% ' + FD.round(p[1] * 100, 2) + '%');
     }).join(',') + ')';
   };
   FD.isPolygon = function (el) {
     return el && el.type === 'rect' && el.shape && el.shape !== 'rect';
+  };
+  // Use the saved formatting only while its text matches. A global formatting
+  // change must supersede the imported run's override of that property.
+  FD.pptxRuns = function (el) {
+    var rich = el.pptxRich;
+    if (!rich || !rich.base || !Array.isArray(rich.runs) || el.bullet) return null;
+    if (rich.runs.some(function(r){return !r || typeof r.text !== 'string' || !r.style;})) return null;
+    if (rich.runs.map(function(r){return r.text;}).join('') !== el.text) return null;
+    return rich.runs.map(function (r) {
+      var style = {};
+      ['color','fontFamily','fontSize','fontWeight','italic','letterSpacing'].forEach(function(k) {
+        if (r.style[k] != null && (el[k] == null ? null : el[k]) === rich.base[k]) style[k] = r.style[k];
+      });
+      return {text:r.text, style:style};
+    });
+  };
+  FD.pictureMask = function (el) {
+    var m=el.pptxMask, sizes={M:3,L:3,C:7,Q:5,Z:1};
+    return Array.isArray(m) && m.length>1 && m.length<=256 && m.every(function(op){
+      return Array.isArray(op) && Object.hasOwn(sizes,op[0]) && op.length===sizes[op[0]] &&
+        op.slice(1).every(function(n){return Number.isFinite(n) && Math.abs(n)<=8;});
+    }) && m[0][0]==='M' && m[m.length-1][0]==='Z' ? m : null;
+  };
+  FD.cropRect = function(el) {
+    var s = el.pptxCrop || {}, unit = 100000;
+    function side(k) {var n = Number(s[k]); return Number.isFinite(n) ? n / unit : 0;}
+    var l=side('l'), t=side('t'), w=1-l-side('r'), h=1-t-side('b');
+    if (w <= 0 || h <= 0) return {x:0,y:0,w:1,h:1};
+    return {x:-l/w,y:-t/h,w:1/w,h:1/h};
   };
   FD.hasText = function (el) {
     if (!el) return false;

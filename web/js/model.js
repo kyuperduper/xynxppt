@@ -116,7 +116,7 @@
       table: '표', chart: '차트', group: '그룹', frame: '프레임', instance: '인스턴스'
     };
     if (el.type === 'rect' && el.shape && el.shape !== 'rect') {
-      return ({ triangle: '삼각형', diamond: '다이아몬드', star: '별', pentagon: '오각형', hexagon: '육각형' })[el.shape] || '도형';
+      return ({ triangle: '삼각형', diamond: '다이아몬드', star: '별', pentagon: '오각형', hexagon: '육각형', rightArrow: '오른쪽 화살표' })[el.shape] || '도형';
     }
     var t = (el.text || '').replace(/\s+/g, ' ').trim();
     if (el.type === 'text' && t) return t.length > 18 ? t.slice(0, 18) + '…' : t;

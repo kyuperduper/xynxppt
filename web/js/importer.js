@@ -63,7 +63,7 @@
   var KNOWN_PRESETS = {
     rect: 1, roundRect: 1, ellipse: 1, circle: 1, donut: 1, blockArc: 1,
     triangle: 1, rtTriangle: 1, diamond: 1, star4: 1, star5: 1, star: 1,
-    pentagon: 1, hexagon: 1
+    pentagon: 1, hexagon: 1, rightArrow: 1
   };
 
   /* ─────────────────────────── XML helpers ─────────────────────────── */
@@ -147,7 +147,7 @@
       accent1: 'accent1', accent2: 'accent2', accent3: 'accent3', accent4: 'accent4',
       accent5: 'accent5', accent6: 'accent6', hlink: 'hlink', folHlink: 'folHlink'
     };
-    var slot = map[key] || key;
+    var slot = (ctx && ctx.colorMap && ctx.colorMap[key]) || map[key] || key;
     var theme = ctx && ctx.theme;
     return (theme && theme[slot]) || '#000000';
   }
@@ -287,7 +287,7 @@
   var SHAPE_MAP = {
     triangle: 'triangle', rtTriangle: 'triangle',
     diamond: 'diamond', star5: 'star', star4: 'star', star: 'star',
-    pentagon: 'pentagon', hexagon: 'hexagon'
+    pentagon: 'pentagon', hexagon: 'hexagon', rightArrow: 'rightArrow'
   };
 
   function isLinePreset(prst) {
@@ -296,6 +296,40 @@
   }
 
   /* ─────────────────────────── text ─────────────────────────── */
+
+  function fontLayer(node, ctx, text, result) {
+    if (!node) return;
+    var resultColor = colorOf(kid(node, 'solidFill'), ctx);
+    if (resultColor) result.color = resultColor;
+    var sz = num(at(node, 'sz'));
+    if (sz > 0) result.fontSize = FD.round(sz / 100 * 4 / 3, 2);
+    if (at(node,'b') != null) result.fontWeight = /^(1|true)$/.test(at(node,'b')) ? 700 : 400;
+    if (at(node,'i') != null) result.italic = /^(1|true)$/.test(at(node,'i'));
+    if (at(node,'spc') != null) result.letterSpacing = FD.round(num(at(node,'spc')) / 100 * 4 / 3, 2);
+    var east = /[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7af]/.test(text);
+    var family = east ? at(kid(node,'ea'),'typeface') : null;
+    family = family && family[0] !== '+' ? family : faceOf(node, ctx);
+    if (family && family[0] !== '+') result.fontFamily = family;
+  }
+
+  function paragraphRuns(p, txBody, ctx) {
+    var pp = kid(p, 'pPr'), lst = kid(txBody,'lstStyle'), lvl = Math.min(8,Math.max(0,num(at(pp,'lvl'),0)));
+    var level = kid(lst,'lvl' + (lvl + 1) + 'pPr');
+    var defaults = [kid(kid(lst,'defPPr'),'defRPr'),kid(level,'defRPr'),kid(pp,'defRPr')];
+    var spans = [];
+    kids(p).forEach(function (r) {
+      if (ln(r) === 'br') { spans.push({text:'\n', style:{}}); return; }
+      if (ln(r) !== 'r' && ln(r) !== 'fld') return;
+      var t = kid(r,'t'), value = t && t.textContent;
+      if (!value) return;
+      var s = {};
+      defaults.concat(kid(r,'rPr')).forEach(function (node) { fontLayer(node,ctx,value,s); });
+      var previous=spans[spans.length-1];
+      if (previous && JSON.stringify(previous.style)===JSON.stringify(s)) previous.text+=value;
+      else spans.push({text:value, style:s});
+    });
+    return {spans:spans, align:at(pp,'algn') || at(level,'algn') || at(kid(lst,'defPPr'),'algn')};
+  }
 
   function paragraphStyle(p, ctx) {
     var pPr = kid(p, 'pPr');
@@ -382,12 +416,21 @@
     var paras = kids(txBody, 'p');
     var bodyPr = kid(txBody, 'bodyPr');
     var anchor = bodyPr ? at(bodyPr, 'anchor') : null;
-    var styles = [];
+    var styles = [], rich = [];
     var lines = [];
     var bullets = 0;
     var mixed = false;
     paras.forEach(function (p) {
       var st = paragraphStyle(p, ctx);
+      var details = paragraphRuns(p, txBody, ctx);
+      rich.push(details.spans);
+      var leadRun = details.spans.find(function (x) {return x.text.trim();});
+      if (leadRun) {
+        var base = leadRun.style;
+        ['fontFamily','color','fontSize','letterSpacing'].forEach(function (k) {if (base[k] != null) st[k] = base[k];});
+        if (base.fontWeight != null) st.bold = base.fontWeight >= 600;
+      }
+      st.align = st.align || ({l:'left',r:'right',ctr:'center',just:'justify',dist:'justify'})[details.align];
       lines.push(paragraphText(p));
       styles.push(st);
       if (st.bullet) bullets++;
@@ -402,6 +445,9 @@
 
     /* drop trailing empty paragraphs PowerPoint loves to leave behind */
     while (lines.length > 1 && !String(lines[lines.length - 1]).trim()) lines.pop();
+    rich.length = lines.length;
+    var spans = [];
+    rich.forEach(function (rows,i) {if(i) spans.push({text:'\n',style:{}}); rows.forEach(function (r){spans.push(r);});});
     var text = lines.join('\n');
 
     var fontSize = style.fontSize || 24;
@@ -420,7 +466,7 @@
       letterSpacing: style.letterSpacing || 0,
       bullet: bullets > 0,
       fontFamily: style.fontFamily || null,
-      mixedRuns: mixed,
+      spans: spans, mixedRuns: mixed,
       themeFont: !!style.themeFont
     };
   }
@@ -677,6 +723,14 @@
     });
     if (type === 'rect') {
       el.shape = shape;
+      if (shape === 'rightArrow') {
+        var adjustments = {};
+        kids(kid(geom,'avLst'),'gd').forEach(function(g){
+          var key=at(g,'name'), value=/^val (-?\d+)$/.exec(at(g,'fmla') || '');
+          if (['adj1','adj2'].includes(key) && value) adjustments[key]=Number(value[1]);
+        });
+        if (Object.keys(adjustments).length) el.arrowAdjust=adjustments;
+      }
       el.radius = radius;
       el.fill = fill.fill;
       el.fillType = fill.fillType;
@@ -704,6 +758,20 @@
     if (style && hasText) {
       el.text = style.text;
       textDefaults(el, style);
+      if (!el.bullet && style.spans && style.spans.length) {
+        var baseFields = ['color','fontFamily','fontSize','fontWeight','letterSpacing','italic'];
+        var base = {};
+        baseFields.forEach(function(k) {base[k] = el[k] == null ? null : el[k];});
+        var runs = style.spans.map(function (r) {
+          var s = {};
+          baseFields.forEach(function(k) {
+            var v = r.style[k];
+            if (v != null && v !== base[k]) s[k] = v;
+          });
+          return {text:r.text, style:s};
+        });
+        if (runs.some(function (r) {return Object.keys(r.style).length;})) el.pptxRich = {base:base, runs:runs};
+      }
     }
     el.name = name || FD.defaultName(el);
     out.push(el);
@@ -716,13 +784,38 @@
     }
     if (fill.unsupportedFill) issues.push(['approximated', '그림·패턴 채우기를 단색(또는 없음)으로 근사했습니다', 'pattFill/blipFill']);
     if (fill.stops > 2) issues.push(['approximated', '그라데이션을 2색으로 근사했습니다', fill.stops + '색 → 2색']);
-    if (style && hasText && style.mixedRuns) {
+    if (style && hasText && style.mixedRuns && !el.pptxRich && el.bullet) {
       issues.push(['approximated', '한 문단 안의 서로 다른 글자 서식을 첫 서식으로 근사했습니다', '혼합 런']);
     }
     if (style && hasText && style.themeFont) {
       issues.push(['approximated', '테마 글꼴을 기본 글꼴로 근사했습니다', '+mn-lt / +mj-lt']);
     }
     issues.forEach(function (it) { report(ctx, it[0], it[1], it[2], el.name, el.id); });
+  }
+
+  // A single closed DrawingML contour with numeric coordinates, not general
+  // geometry guides/formulas. Never insert OOXML as SVG/HTML markup.
+  function numericMask(custom) {
+    var paths = kids(kid(custom,'pathLst'),'path'), path = paths[0];
+    if (paths.length !== 1 || at(path,'fill') === 'none') return null;
+    var w=Number(at(path,'w')), h=Number(at(path,'h')), cmds=kids(path), result=[];
+    if (!(w>0 && h>0) || !Number.isSafeInteger(w) || !Number.isSafeInteger(h) ||
+        !cmds.length || cmds.length>256 || ln(cmds[0])!=='moveTo' || ln(cmds[cmds.length-1])!=='close') return null;
+    var types={moveTo:['M',1],lnTo:['L',1],cubicBezTo:['C',3],quadBezTo:['Q',2],close:['Z',0]};
+    for (var j=0;j<cmds.length;j++) {
+      var type=types[ln(cmds[j])], pts=kids(cmds[j]);
+      if (!type || pts.length!==type[1]) return null;
+      var op=[type[0]];
+      for (var pt of pts) {
+        var x=at(pt,'x'),y=at(pt,'y');
+        if (ln(pt)!=='pt' || !/^-?\d+$/.test(x) || !/^-?\d+$/.test(y)) return null;
+        var nx=Number(x)/w,ny=Number(y)/h;
+        if (!Number.isFinite(nx) || !Number.isFinite(ny) || Math.abs(nx)>8 || Math.abs(ny)>8) return null;
+        op.push(nx,ny);
+      }
+      result.push(op);
+    }
+    return result;
   }
 
   function parsePic(pic, tx, ctx, slidePath, out) {
@@ -754,6 +847,15 @@
       rotation: xf.rot || 0,
       src: src
     });
+    var rect = kid(kid(pic, 'blipFill'), 'srcRect'), crop = {};
+    ['l','t','r','b'].forEach(function(k) {crop[k] = num(at(rect,k));});
+    if (Object.keys(crop).some(function(k) {return crop[k];}) &&
+        crop.l + crop.r < 100000 && crop.t + crop.b < 100000) el.pptxCrop = crop;
+    var mask = kid(spPr,'prstGeom');
+    if (at(mask,'prst') === 'ellipse') el.pptxEllipse = true;
+    else if (kid(spPr,'custGeom') && !(el.pptxMask = numericMask(kid(spPr,'custGeom')))) report(ctx,'approximated','그림의 자유형 마스크는 사각형으로 표시합니다',
+      '원본 보존 PPTX에는 원래 마스크가 남습니다',shapeName(pic,''));
+    el.flipX = !!xf.flipH; el.flipY = !!xf.flipV;
     el.name = shapeName(pic, '') || '이미지';
     out.push(el);
   }
@@ -992,8 +1094,44 @@
     }
   }
 
+  // Resolve this slide's own relationship chain, never a layout/master borrowed
+  // from another slide. Cache parsed resources but keep color maps slide-local.
+  function relatedPart(ctx, part, type) {
+    var rel = relOfType(readRels(ctx.zip, part, ctx), '/' + type).find(function (r) { return !r.external; });
+    if (!rel) return null;
+    var path = resolveTarget(part, rel.target);
+    if (!ctx.raw[path]) return null;
+    if (!(path in ctx.partTrees)) ctx.partTrees[path] = parseXml(ctx.raw[path]);
+    return { path: path, doc: ctx.partTrees[path] };
+  }
+
+  function slideAppearance(base, path, root) {
+    var ctx = Object.create(base);
+    var layout = relatedPart(ctx, path, 'slideLayout');
+    var master = layout && relatedPart(ctx, layout.path, 'slideMaster');
+    var theme = master && relatedPart(ctx, master.path, 'theme');
+    if (theme) {
+      if (!base.paletteCache[theme.path]) base.paletteCache[theme.path] =
+        {colors: themeColors(theme.doc), fonts: themeFonts(theme.doc)};
+      ctx.theme = base.paletteCache[theme.path].colors;
+      ctx.themeFonts = base.paletteCache[theme.path].fonts;
+    }
+    var masterMap = master && kid(master.doc.documentElement, 'clrMap');
+    var override = function (doc) { return doc && kid(doc.documentElement, 'clrMapOvr'); };
+    var layerMap = function (ov, inherited) {
+      return ov ? (kid(ov, 'overrideClrMapping') || masterMap) : inherited;
+    };
+    var mapping = layerMap(override(root), layerMap(override(layout && layout.doc), masterMap));
+    ctx.colorMap = Object.create(null);
+    if (mapping) Array.from(mapping.attributes).forEach(function (a) {ctx.colorMap[a.localName] = a.value;});
+    ctx.backgroundNodes = [root, layout && layout.doc, master && master.doc];
+    return ctx;
+  }
+
   function parseBackground(root, ctx) {
-    var bg = first(root, 'bg');
+    var bg = (ctx.backgroundNodes || [root]).map(function (d) {
+      return d && kid(kid(d.documentElement, 'cSld'), 'bg');
+    }).find(Boolean);
     if (!bg) return '#FFFFFF';
     var bgPr = kid(bg, 'bgPr');
     if (bgPr) {
@@ -1124,12 +1262,15 @@
     var scale = (wide ? 1280 : 960) / cx;         /* px per EMU for this file */
     ctx.pxPerEmu = scale;
 
+    var baseCtx = ctx;
     slideOrder(ctx, pres, presRels).forEach(function (path, index) {
+      var ctx = baseCtx;
       if (ctx.onlyPath && path !== ctx.onlyPath) return;
       var text = ctx.raw[path];
       if (!text) return;
       var root;
       try { root = parseXml(text); } catch (e) { return; }
+      ctx = slideAppearance(ctx, path, root);
       var cSld = first(root, 'cSld');
       var nameAttr = cSld ? at(cSld, 'name') : null;
       var slide = {
@@ -1210,7 +1351,7 @@
       return zip.file(p).async('string').then(function (t) { raw[p] = t; }, function () {});
     });
     return Promise.all(jobs).then(function () {
-      var ctx = { zip: zip, raw: raw, relsCache: {}, media: {}, theme: {}, themeFonts: {}, title: '', rep: newReport(name), repCur: null };
+      var ctx = { zip: zip, raw: raw, partTrees: Object.create(null), paletteCache: Object.create(null), relsCache: {}, media: {}, theme: {}, themeFonts: {}, title: '', rep: newReport(name), repCur: null };
       if (opts.onlyPath) {
         ctx.onlyPath = opts.onlyPath; ctx.onlyMedia = {};
         Object.keys(raw).filter(function (p) {

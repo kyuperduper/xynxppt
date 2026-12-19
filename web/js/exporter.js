@@ -61,7 +61,7 @@
       diamond: pptx.ShapeType.diamond,
       star: pptx.ShapeType.star5,
       pentagon: pptx.ShapeType.pentagon,
-      hexagon: pptx.ShapeType.hexagon
+      hexagon: pptx.ShapeType.hexagon, rightArrow: pptx.ShapeType.rightArrow
     };
     if (el.shape && map[el.shape]) return map[el.shape];
     return el.radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect;
@@ -116,7 +116,19 @@
         transparency: FD.clamp(Math.round((1 - (el.opacity == null ? 1 : el.opacity)) * 100), 0, 100),
         objectName: name
       };
-      if (el.bullet) {
+      var rich = FD.pptxRuns(el);
+      if (rich) {
+        s.addText(rich.map(function (r) {
+          var st = r.style, o = {};
+          if (st.color) o.color = hex6(st.color);
+          if (st.fontSize) o.fontSize = pt(st.fontSize);
+          if (st.fontFamily) o.fontFace = st.fontFamily;
+          if (st.fontWeight) o.bold = st.fontWeight >= 600;
+          if (st.italic != null) o.italic = st.italic;
+          if (st.letterSpacing != null) o.charSpacing = pt(st.letterSpacing);
+          return {text:r.text,options:o};
+        }), opts);
+      } else if (el.bullet) {
         var lines = FD.lines(el.text);
         var runs = lines.map(function (line, i) {
           return { text: line, options: { bullet: true, breakLine: i < lines.length - 1 } };
@@ -182,6 +194,7 @@
       var shadow = shadowOf(el);
 
       if (el.type === 'rect' || el.type === 'ellipse') {
+        if(el.shape==='rightArrow' && el.arrowAdjust) post.arrows.push({name:name,adj:el.arrowAdjust});
         var opts = Object.assign({}, common, {
           fill: fillOf(el), line: lineOf(el), objectName: name
         });
@@ -233,7 +246,9 @@
       }
 
       if (el.type === 'image' && el.src) {
-        s.addImage(Object.assign({}, common, { data: el.src, objectName: name }));
+        var mask=FD.pictureMask(el);
+        if (el.pptxCrop || el.pptxEllipse || mask) post.pictures.push({name:name,crop:el.pptxCrop,ellipse:el.pptxEllipse,mask:mask});
+        s.addImage(Object.assign({}, common, { data: el.src, objectName: name, flipH:!!el.flipX, flipV:!!el.flipY }));
         added.push(name);
         return added;
       }
@@ -303,7 +318,7 @@
     doc.slides.forEach(function (slide) {
       var s = pptx.addSlide();
       s.background = { color: hex6(slide.background) };
-      var post = { gradients: [], groups: [] };
+      var post = { gradients: [], groups: [], pictures: [], arrows: [] };
       plan.slides.push(post);
       slide.elements.forEach(function (el) { paint(s, el, post, { offsetX: 0, offsetY: 0 }); });
       if (slide.notes && String(slide.notes).trim()) s.addNotes(String(slide.notes));
@@ -409,10 +424,41 @@
   }
 
   function postProcessSlide(xml, post) {
-    if (!post || (!post.gradients.length && !post.groups.length)) return xml;
+    if (!post || (!post.gradients.length && !post.groups.length && !(post.pictures && post.pictures.length) && !(post.arrows && post.arrows.length))) return xml;
     var doc = new DOMParser().parseFromString(xml, 'application/xml');
     if (!doc || doc.getElementsByTagName('parsererror').length) return xml;
 
+    (post.arrows||[]).forEach(function(spec){
+      var sp=findShapeByName(doc,spec.name);
+      var geo=sp && sp.getElementsByTagNameNS(NSA,'prstGeom')[0];
+      if (!geo || geo.getAttribute('prst')!=='rightArrow') return;
+      var list=directChild(geo,'a:avLst');
+      if(!list) geo.appendChild(list=doc.createElementNS(NSA,'a:avLst'));
+      ['adj1','adj2'].forEach(function(k){if(!Number.isFinite(spec.adj[k]))return;
+        var gd=doc.createElementNS(NSA,'a:gd');gd.setAttribute('name',k);gd.setAttribute('fmla','val '+Math.round(spec.adj[k]));list.appendChild(gd);});
+    });
+    (post.pictures || []).forEach(function (spec) {
+      var pic = findShapeByName(doc,spec.name);
+      if (!pic) return;
+      if (spec.crop) {
+        var fill=directChild(pic,'p:blipFill'), rect=fill && directChild(fill,'a:srcRect');
+        if (fill && !rect) {rect=doc.createElementNS(NSA,'a:srcRect');fill.insertBefore(rect,directChild(fill,'a:stretch') || directChild(fill,'a:tile') || null);}
+        ['l','t','r','b'].forEach(function(k){if(rect && Number.isFinite(spec.crop[k])) rect.setAttribute(k,String(Math.round(spec.crop[k])));});
+      }
+      var sp=directChild(pic,'p:spPr'), geo=sp && directChild(sp,'a:prstGeom');
+      if(spec.ellipse && geo) geo.setAttribute('prst','ellipse');
+      if(spec.mask && geo) {
+        var make=function(n){return doc.createElementNS(NSA,'a:'+n);};
+        var cust=make('custGeom'), list=make('pathLst'), contour=make('path'), kinds={M:'moveTo',L:'lnTo',C:'cubicBezTo',Q:'quadBezTo',Z:'close'};
+        contour.setAttribute('w','1000000');contour.setAttribute('h','1000000');
+        spec.mask.forEach(function(op){
+          var cmd=make(kinds[op[0]]);
+          for(var j=1;j<op.length;j+=2){var pt=make('pt');pt.setAttribute('x',String(Math.round(op[j]*1000000)));pt.setAttribute('y',String(Math.round(op[j+1]*1000000)));cmd.appendChild(pt);}
+          contour.appendChild(cmd);
+        });
+        list.appendChild(contour);cust.appendChild(list);sp.replaceChild(cust,geo);
+      }
+    });
     post.gradients.forEach(function (g) {
       try { applyGradient(doc, g); } catch (e) { console.warn('gradient post-pass', e); }
     });
@@ -442,7 +488,7 @@
       return new JSZip().loadAsync(blob).then(function (zip) {
         var jobs = [];
         plan.slides.forEach(function (post, i) {
-          if (!post.gradients.length && !post.groups.length) return;
+          if (!post.gradients.length && !post.groups.length && !(post.pictures && post.pictures.length) && !(post.arrows && post.arrows.length)) return;
           var path = 'ppt/slides/slide' + (i + 1) + '.xml';
           var f = zip.file(path);
           if (!f) return;

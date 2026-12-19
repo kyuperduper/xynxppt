@@ -346,7 +346,22 @@
           img.alt = '';
           img.draggable = false;
           if (el.radius) img.style.borderRadius = el.radius + 'px';
-          d.appendChild(img);
+          var mask = FD.pictureMask(el);
+          if (el.pptxCrop || el.pptxEllipse || mask || el.flipX || el.flipY) {
+            var frame = document.createElement('div'), box = FD.cropRect(el);
+            frame.className = 'el-face';
+            frame.style.overflow = 'hidden';
+            if (mask) {
+              var pathData = mask.map(function(op){
+                return op[0]+op.slice(1).map(function(x,i){return FD.round(x*(i%2?el.h:el.w),3);}).join(' ');
+              }).join(' ');
+              frame.style.clipPath='path("'+pathData+'")';
+            }
+            frame.style.borderRadius = el.pptxEllipse ? '50%' : (el.radius || 0)+'px';
+            frame.style.transform = 'scale('+(el.flipX?-1:1)+','+(el.flipY?-1:1)+')';
+            img.style.cssText = 'position:absolute;left:'+(box.x*100)+'%;top:'+(box.y*100)+'%;width:'+(box.w*100)+'%;height:'+(box.h*100)+'%';
+            frame.appendChild(img); d.appendChild(frame);
+          } else d.appendChild(img);
         } else {
           face.style.background = '#E8EAF0';
           face.style.borderRadius = (el.radius || 0) + 'px';
@@ -387,7 +402,7 @@
 
       if (el.stroke && el.strokeWidth > 0) face.style.border = el.strokeWidth + 'px solid ' + el.stroke;
       if (el.type === 'ellipse') face.style.borderRadius = '50%';
-      else if (isPoly) face.style.clipPath = FD.clipPath(el.shape);
+      else if (isPoly) face.style.clipPath = FD.clipPath(el.shape, el.w, el.h, el.arrowAdjust);
       else face.style.borderRadius = (el.radius || 0) + 'px';
 
       if (el.shadow && el.shadow.on) {
@@ -413,7 +428,20 @@
 
       var inner = document.createElement('div');
       inner.className = 't-inner' + (el.bullet ? ' bulleted' : '');
-      if (el.bullet) {
+      var runs = FD.pptxRuns(el);
+      if (runs) {
+        runs.forEach(function (r) {
+          var span = document.createElement('span'), s = r.style;
+          span.textContent = r.text;
+          if (s.color) span.style.color = s.color;
+          if (s.fontSize) span.style.fontSize = s.fontSize + 'px';
+          if (s.fontWeight) span.style.fontWeight = s.fontWeight;
+          if (s.italic != null) span.style.fontStyle = s.italic ? 'italic' : 'normal';
+          if (s.letterSpacing != null) span.style.letterSpacing = s.letterSpacing + 'px';
+          if (s.fontFamily) span.style.fontFamily = '"' + s.fontFamily.replace(/["\\]/g, '') + '",sans-serif';
+          inner.appendChild(span);
+        });
+      } else if (el.bullet) {
         FD.lines(el.text).forEach(function (line) {
           var ln = document.createElement('div');
           ln.className = 't-line';

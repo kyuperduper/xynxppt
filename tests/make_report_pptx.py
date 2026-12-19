@@ -4,7 +4,7 @@ Build a .pptx that exercises the importer's report paths.
 It contains things XynxPPT cannot map 1:1, so opening it must produce a
 "불러오기 보고서" with simplified / skipped / approximated items:
   · a chevron shape                     → 도형 모양 단순화
-  · a paragraph with two different runs → 혼합 서식 근사
+  · a paragraph with two different runs → 구간 서식 보존
   · a SmartArt graphic frame            → 건너뜀
   · a table with a merged cell          → 병합 셀 근사
   · speaker notes (kept as-is)
